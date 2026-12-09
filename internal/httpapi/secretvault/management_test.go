@@ -14,6 +14,7 @@ import (
 	"time"
 
 	identitysdk "github.com/domainry/domainry-identity-sdk"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
 	handlers "github.com/domainry/praxis-secret/internal/handlers/secretvault"
 )
@@ -21,8 +22,8 @@ import (
 const managementTestOrigin = "https://console.example.com"
 
 func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
-	policies := EndpointPolicies()
-	if len(policies) != 14 || validateEndpointPolicies(policies) != nil {
+	policies, err := buildEndpointPolicies([]string{managementTestOrigin})
+	if err != nil || len(policies) != 14 || validateEndpointPolicies(policies) != nil {
 		t.Fatalf("policies=%#v", policies)
 	}
 	seen := map[string]bool{}
@@ -30,8 +31,20 @@ func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
 		seen[policy.ID] = true
 		if policy.OwnerType == domain.OwnerUser && policy.Capability != domain.CapabilityManageOwn ||
 			policy.OwnerType == domain.OwnerTenant && policy.Capability != domain.CapabilityManageTenant ||
-			policy.CredentialMode != CredentialModeBearerOnly || policy.CSRFMode != CSRFModeBearerOnly {
+			policy.CredentialMode != protocol.ManagementCredentialBearerOnly || policy.CSRF != protocol.ManagementCSRFNotApplicableBearerOnly {
 			t.Fatalf("policy=%#v", policy)
+		}
+		if policy.Kind != protocol.ManagementEndpointRead && !policy.CORS.RequireOrigin {
+			t.Fatalf("mutation policy does not require Origin: %#v", policy)
+		}
+		if strings.HasSuffix(policy.ID, ".create") {
+			foundSecret := false
+			for _, field := range policy.Body.Fields {
+				foundSecret = foundSecret || field.JSONPointer == "/secret_value" && field.Kind == protocol.ManagementContentSecret && field.Required
+			}
+			if !foundSecret {
+				t.Fatalf("create policy does not declare secret_value as Secret: %#v", policy)
+			}
 		}
 	}
 	for _, id := range []string{
@@ -47,9 +60,7 @@ func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
 func TestManagementCreateDerivesOwnerFromPrincipalAndNeverReturnsSecret(t *testing.T) {
 	application := newManagementTestApplication(t, domain.CapabilityManageOwn, domain.CapabilityManageTenant)
 	secret := []byte("provider-token-value")
-	user := performManagementCreate(application.handler, ManagementBasePath+"/user-secrets", "user-request", secret, func(request *http.Request) {
-		request.Header.Set("Cookie", "unrelated=ignored")
-	})
+	user := performManagementCreate(application.handler, ManagementBasePath+"/user-secrets", "user-request", secret, func(*http.Request) {})
 	if user.Code != http.StatusCreated || application.capabilities.lastCreated.Metadata.Owner.Type != domain.OwnerUser ||
 		application.capabilities.lastCreated.Metadata.Owner.TenantID != "tenant-a" ||
 		application.capabilities.lastCreated.Metadata.Owner.UserID != "user-a" {
@@ -261,6 +272,10 @@ func TestManagementRejectsCrossTenantSelfReportMarkupAndAmbiguousCredentials(t *
 		"duplicate bearer": {
 			body:      validManagementCreateBody([]byte("secret")),
 			configure: func(request *http.Request) { request.Header.Add("Authorization", "Bearer second-token") }, status: http.StatusUnauthorized,
+		},
+		"ambient cookie": {
+			body:      validManagementCreateBody([]byte("secret")),
+			configure: func(request *http.Request) { request.Header.Set("Cookie", "session=ambient") }, status: http.StatusUnauthorized,
 		},
 		"origin suffix": {
 			body:      validManagementCreateBody([]byte("secret")),

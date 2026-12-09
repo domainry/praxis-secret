@@ -2,17 +2,18 @@ package secretvault
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 	identityhttp "github.com/domainry/domainry-identity-sdk/httpmiddleware"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
 	handlers "github.com/domainry/praxis-secret/internal/handlers/secretvault"
 )
@@ -50,75 +51,102 @@ type ManagementDependencies struct {
 }
 
 type managementHandler struct {
-	mux            *http.ServeMux
-	security       *identityhttp.Middleware
-	authorization  identitysdk.Authorization
-	capabilities   ManagementCapabilities
-	protector      handlers.ValueProtector
-	fingerprinter  handlers.Fingerprinter
-	ids            handlers.IDGenerator
-	clock          handlers.Clock
-	auditor        ManagementSecurityAuditor
-	rateLimiter    ManagementRateLimiter
-	allowedOrigins map[string]bool
-	development    bool
+	transport     http.Handler
+	security      *identityhttp.Middleware
+	authorization identitysdk.Authorization
+	capabilities  ManagementCapabilities
+	protector     handlers.ValueProtector
+	fingerprinter handlers.Fingerprinter
+	ids           handlers.IDGenerator
+	clock         handlers.Clock
+	auditor       ManagementSecurityAuditor
+	rateLimiter   ManagementRateLimiter
 }
 
 func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
 	if dependencies.Authenticator == nil || dependencies.Authorization == nil || dependencies.Capabilities == nil ||
 		dependencies.Protector == nil || dependencies.Fingerprinter == nil || dependencies.IDs == nil || dependencies.Clock == nil ||
-		dependencies.Auditor == nil || dependencies.RateLimiter == nil || validateEndpointPolicies(managementEndpointPolicies) != nil {
+		dependencies.Auditor == nil || dependencies.RateLimiter == nil {
 		return nil, errors.New("secret management dependencies are required")
 	}
-	allowedOrigins := make(map[string]bool, len(dependencies.AllowedOrigins))
+	allowedOriginSet := make(map[string]struct{}, len(dependencies.AllowedOrigins))
 	for _, raw := range dependencies.AllowedOrigins {
 		origin, err := canonicalOrigin(raw, dependencies.Development)
 		if err != nil {
 			return nil, err
 		}
-		allowedOrigins[origin] = true
+		allowedOriginSet[origin] = struct{}{}
 	}
-	if len(allowedOrigins) == 0 {
+	if len(allowedOriginSet) == 0 {
 		return nil, errors.New("secret management origins are required")
 	}
+	allowedOrigins := make([]string, 0, len(allowedOriginSet))
+	for origin := range allowedOriginSet {
+		allowedOrigins = append(allowedOrigins, origin)
+	}
+	sort.Strings(allowedOrigins)
+	policies, err := buildEndpointPolicies(allowedOrigins)
+	if err != nil {
+		return nil, err
+	}
 	handler := &managementHandler{
-		mux: http.NewServeMux(), authorization: dependencies.Authorization,
-		capabilities: dependencies.Capabilities, protector: dependencies.Protector,
+		authorization: dependencies.Authorization,
+		capabilities:  dependencies.Capabilities, protector: dependencies.Protector,
 		fingerprinter: dependencies.Fingerprinter, ids: dependencies.IDs, clock: dependencies.Clock,
 		auditor: dependencies.Auditor, rateLimiter: dependencies.RateLimiter,
-		allowedOrigins: allowedOrigins, development: dependencies.Development,
 	}
 	security, err := identityhttp.New(dependencies.Authenticator, identityhttp.WithErrorWriter(handler.identityError))
 	if err != nil {
 		return nil, err
 	}
 	handler.security = security
-	for _, policy := range managementEndpointPolicies {
+	securityPolicies := make([]protocol.ManagementEndpointSecurityPolicy, len(policies))
+	for index, policy := range policies {
+		securityPolicies[index] = policy.ManagementEndpointSecurityPolicy
+	}
+	registry, err := managementhttp.New(managementhttp.Config{
+		Policies: securityPolicies,
+		Observe:  handler.observeTransportRejection,
+		Principal: func(ctx context.Context) managementhttp.PrincipalFacts {
+			principal, ok := identitysdk.PrincipalFromContext(ctx)
+			if !ok {
+				return managementhttp.PrincipalFacts{}
+			}
+			return managementhttp.PrincipalFacts{
+				TenantID: principal.TenantID, UserID: principal.UserID, AuthorizationRevision: principal.AuthorizationRevision,
+			}
+		},
+		Reject: writeTransportRejection,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, policy := range policies {
 		endpoint, err := handler.endpoint(policy)
 		if err != nil {
 			return nil, err
 		}
-		if policy.Reauthorization {
+		if policy.Assurance.ReauthorizationRequired {
 			endpoint = handler.requireReauthorization(policy, endpoint)
 		}
 		endpoint = handler.enforceRateLimit(policy, endpoint)
 		endpoint = handler.requireCapability(policy, endpoint)
 		endpoint = handler.requirePasswordChanged(endpoint)
 		endpoint = security.Authenticate(endpoint)
-		endpoint = handler.enforceRequestShape(policy, endpoint)
-		endpoint = handler.enforceCORS(policy, endpoint)
 		endpoint = handler.withPolicy(policy, endpoint)
-		handler.mux.Handle(policy.Method+" "+policy.Path, endpoint)
+		if err := registry.Handle(policy.ID, endpoint); err != nil {
+			return nil, err
+		}
+	}
+	handler.transport, err = registry.Handler()
+	if err != nil {
+		return nil, err
 	}
 	return handler, nil
 }
 
 func (handler *managementHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	setSecurityHeaders(response)
-	if handler.preflight(response, request) {
-		return
-	}
-	handler.mux.ServeHTTP(response, request)
+	handler.transport.ServeHTTP(response, request)
 }
 
 func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler, error) {
@@ -345,16 +373,12 @@ func (handler *managementHandler) listUseGrants(response http.ResponseWriter, re
 func (handler *managementHandler) create(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input createRequest
-	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
 		erase(input.SecretValue)
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
 	defer erase(input.SecretValue)
-	if !validPlainText(input.Name, 160) {
-		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectTextField)
-		return
-	}
 	value, err := domain.NewSecretValue(input.SecretValue)
 	if err != nil {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretValue)
@@ -383,7 +407,7 @@ func (handler *managementHandler) create(response http.ResponseWriter, request *
 func (handler *managementHandler) rotate(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input rotateRequest
-	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
 		erase(input.SecretValue)
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
@@ -413,11 +437,11 @@ func (handler *managementHandler) rotate(response http.ResponseWriter, request *
 func (handler *managementHandler) revoke(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input revokeRequest
-	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
-	if input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) || !validPlainText(input.Reason, 256) {
+	if input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretRevocation)
 		return
 	}
@@ -439,7 +463,7 @@ func (handler *managementHandler) revoke(response http.ResponseWriter, request *
 func (handler *managementHandler) issueUseGrant(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input issueUseGrantRequest
-	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
@@ -481,12 +505,11 @@ func (handler *managementHandler) issueUseGrant(response http.ResponseWriter, re
 func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input revokeUseGrantRequest
-	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
-	if !validIdentifier(request.PathValue("secretID")) || !validIdentifier(request.PathValue("grantID")) ||
-		!validPlainText(input.Reason, 256) {
+	if !validIdentifier(request.PathValue("secretID")) || !validIdentifier(request.PathValue("grantID")) {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectUseGrantRevocation)
 		return
 	}
@@ -598,29 +621,4 @@ func managedUseGrantDTO(grant domain.ManagedUseGrant, now time.Time) managedUseG
 		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision,
 		Purpose: grant.Purpose, Status: status, IssuedAt: grant.IssuedAt.UTC(), ExpiresAt: grant.ExpiresAt.UTC(), RevokedAt: revokedAt,
 	}
-}
-
-func decodeManagementJSON(response http.ResponseWriter, request *http.Request, limit int64, target any) error {
-	request.Body = http.MaxBytesReader(response, request.Body, limit)
-	decoder := json.NewDecoder(request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("management request body contains trailing data")
-	}
-	return nil
-}
-
-func validPlainText(value string, maximum int) bool {
-	if value == "" || len(value) > maximum || strings.TrimSpace(value) != value || strings.ContainsAny(value, "<>") {
-		return false
-	}
-	for _, character := range value {
-		if character < 0x20 || character == 0x7f {
-			return false
-		}
-	}
-	return true
 }

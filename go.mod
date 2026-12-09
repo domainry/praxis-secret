@@ -10,6 +10,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
 	github.com/domainry/domainry-identity-sdk v0.1.58
 	github.com/domainry/domainry-orm v0.1.37
+	github.com/domainry/praxis-identity v0.0.0-20261209063925-a7edaaebb12f
+	github.com/domainry/praxis-protocol/go/v9 v9.2.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/jackc/pgx/v5 v5.10.0
 	modernc.org/sqlite v1.57.0
@@ -26,7 +28,6 @@ require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/domainry/domainry-foundation v0.2.40 // indirect
-	github.com/domainry/praxis-identity v0.0.0-20261209063925-a7edaaebb12f // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

@@ -27,7 +27,7 @@
 Console 只通过签名 Catalog 加载 `/secrets/mine` 和 `/secrets/tenant`。页面分别要求 `secret.own.manage` 与 `secret.tenant.manage`，没有跨 Tenant 选择器，也没有 Reveal/Copy Secret Value 功能；新增、轮换和 Grant 发放使用 Dialog，详情使用 Drawer，撤销使用确认对话框。前端只支持 `en-US`、`zh-CN`、`ja-JP` 三个源码 Locale 文件。
 - `POST /api/secret-service/v1/use`
 
-旧静态 Caller Token、`/v1/secret-leases`、Node Redeem 和 SDK 已删除。Human 管理面通过正式发布的 `github.com/domainry/domainry-identity-sdk v0.1.54` 全局 Application Binding 接入 Human Principal 和在线授权，不使用 `replace`、`go.work`、vendor、源码复制或本地 path 依赖。Service Use 数据面使用 `github.com/domainry/praxis-identity/serviceidentity` 本地验证 `praxis-service+jwt`：只信任安全文件边界加载的 Identity JWKS、固定 Audience `praxis-secret`、唯一 Grant `secret_value.use`、Workload-Key Assurance、最长五分钟 TTL 和精确的 Gateway Application。验签不再向 Identity 发送 Token，也不再持有 Application Service Verifier 静态凭据。
+旧静态 Caller Token、`/v1/secret-leases`、Node Redeem 和 SDK 已删除。Human 管理面通过正式发布的 `github.com/domainry/domainry-identity-sdk v0.1.58` 全局 Application Binding 接入 Human Principal 和在线授权，并通过正式 `github.com/domainry/praxis-protocol/go/v9 v9.2.0` 的 `managementhttp` 包执行 Endpoint Policy、Exact-Origin/Preflight、Bearer-only 请求形状和严格 DTO 内容语义；不使用 `replace`、`go.work`、vendor、源码复制或本地 path 依赖。Service Use 数据面使用 `github.com/domainry/praxis-identity/serviceidentity` 本地验证 `praxis-service+jwt`：只信任安全文件边界加载的 Identity JWKS、固定 Audience `praxis-secret`、唯一 Grant `secret_value.use`、Workload-Key Assurance、最长五分钟 TTL 和精确的 Gateway Application。验签不再向 Identity 发送 Token，也不再持有 Application Service Verifier 静态凭据。
 
 Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-owned Secret，并可为精确 Route Key + Route Revision、Connection Key + Connection Revision、Purpose 和 TTL 签发 Pending Use Grant；Tenant/User 只能来自已验证 Principal。列表使用最大 200 条的 Keyset Pagination，按不可变的 `(created_at_ms DESC, secret_id ASC)` 稳定翻页，游标绑定 User-private/Tenant-owned 类型，不能使用 OFFSET 或静默截断。浏览器不能提交 Gateway Authorization Revision，首次通过当前 Service Token 验证的 `praxis-llm-gateway` Use 会在同一事务中把 Service Authorization Revision 固定到 Grant，后续不同 Revision 不能复用。Pending/Active Grant 都支持 Owner 管理面原子撤销，撤销使用显式 `revoked_at_ms`，与“尚未激活”状态物理区分；相同幂等键返回原撤销结果，不同键不能重复改写。Service Use 面还会使用 Secret 自己的 Workload Identity 向 Control 复核当前 Tenant/User/Runtime/Workspace 绑定，再以原始 `application/octet-stream` 返回本次授权的值。SQLite、PostgreSQL、MySQL 和 TiDB 已通过同一数据库事务与隔离合同；可选 AWS Secrets Manager 托管创建 Backend 已完成代码级合同和故障注入测试，但客户预置完整 ARN 模式和真实 AWS 集成 Gate 仍未完成，因此当前版本仍不是可投入生产的完整 Secret 产品。
 
@@ -57,7 +57,7 @@ Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-ow
 - `internal/composition/databasehost`：唯一连接池、Dialect/Profile 和 Checksum Migration Ledger。
 - `internal/composition/identityclient`：正式 Human Identity Remote Binding、权限目录对账与 Human Principal；它不参与 Service Use 数据面验签。
 - `internal/composition/serviceprincipal`：从只读 Identity JWKS Trust Bundle 构造 Praxis Service Principal 本地验证器，不持有远程 verifier 凭据。
-- `internal/httpapi/secretvault`：Human 管理面与仅供 Gateway 使用的 Service Use 面；管理面使用精确 Origin、Bearer-only、在线复核、数据库限流和低敏拒绝审计，Service Use 使用独立的匿名/可信归因拒绝审计。
+- `internal/httpapi/secretvault`：Human 管理面与仅供 Gateway/Git Broker 使用的 Service Use 面；管理面通过共享 `managementhttp` 包执行精确 Origin、Bearer-only、严格 JSON 和字段语义，并由 Secret 自己完成在线复核、数据库限流、Owner/Grant 授权和低敏拒绝审计；Service Use 保持独立 Service Principal、无浏览器 CORS，并使用独立的匿名/可信归因拒绝审计。
 
 ## 数据库
 
@@ -115,7 +115,7 @@ PRAXIS_SECRET_DEVELOPMENT=true go run .
 - `PRAXIS_SECRET_WORKLOAD_KEY_ID` / `PRAXIS_SECRET_WORKLOAD_PRIVATE_KEY_FILE`：只读 Workload Key，用于权限目录对账和向 Control 获取当前 Tenant 的短期精确 Service Token；禁止静态 Identity Access Token
 - `PRAXIS_IDENTITY_TRUST_BUNDLE_FILE`：Identity `/praxis/.well-known/jwks.json` 的只读绝对路径；文件由部署系统原子更新，必须是安全父目录中的非符号链接普通文件，不能 group/world 可写
 
-`IDENTITY_TENANT_ID` 必须为空：`praxis-secret` 使用全局 Application Binding，并从每次已验证 Principal 派生 Tenant。管理请求中的 Cookie 不构成身份且不会被转发给 Identity；写请求必须携带精确允许的 Origin，CORS 不开放 Credential。管理 Secret Value 使用 JSON `[]byte` 合同，即 Base64 字符串；解码后的字节会复制进不可日志化领域值并尽快清零。Service Use 请求不允许 Origin、Cookie、Forwarded、Tenant/User Header 或 Query，并要求 `Accept: application/octet-stream`。
+`IDENTITY_TENANT_ID` 必须为空：`praxis-secret` 使用全局 Application Binding，并从每次已验证 Principal 派生 Tenant。Bearer 管理请求出现 Cookie 会直接拒绝；写请求必须携带精确允许的 Origin，CORS 不开放 Credential。管理 Secret Value 使用 JSON `[]byte` 合同，即 Base64 字符串，并在策略中声明为 `Secret` 而非 PlainText/XSS 输入；解码后的字节会复制进不可日志化领域值并尽快清零。Service Use 请求不允许 Origin、Cookie、Forwarded、Tenant/User Header 或 Query，并要求 `Accept: application/octet-stream`。
 
 生产 AWS KMS 配置：
 
