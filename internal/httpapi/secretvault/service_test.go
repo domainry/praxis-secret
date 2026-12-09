@@ -39,8 +39,12 @@ func TestServiceUseVerifiesExactApplicationGrantAndReturnsOnlyRawSecret(t *testi
 	if len(application.auditor.events) != 0 {
 		t.Fatalf("successful use emitted rejection events: %#v", application.auditor.events)
 	}
-	if application.workspaces.calls != 1 || application.workspaces.scope != (handlers.RuntimeWorkspaceAuthorization{
+	if application.workspaces.calls != 1 || application.workspaces.scope != (domain.UseScope{
 		TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+		GrantID: "grant-a", SecretID: "secret-a", ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
+		RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a",
+		ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
+		AuthorizationRevision: "revision-a", EvaluatedAt: serviceTestNow,
 	}) {
 		t.Fatalf("workspace authorization calls=%d scope=%+v", application.workspaces.calls, application.workspaces.scope)
 	}
@@ -307,7 +311,7 @@ func newServiceTestApplication(t *testing.T, verifier *serviceVerifierStub, secr
 	workspaces := &serviceWorkspaceAuthorizerStub{}
 	auditor := &serviceSecurityAuditStub{}
 	handler, err := NewService(ServiceDependencies{
-		Verifier: verifier, Capabilities: capabilities, Workspaces: workspaces, Protector: serviceProtectorStub{secret: secret},
+		Verifier: verifier, Capabilities: capabilities, Authorizer: workspaces, Protector: serviceProtectorStub{secret: secret},
 		IDs: serviceIDGenerator{}, Clock: serviceClock{}, Auditor: auditor,
 	})
 	if err != nil {
@@ -392,12 +396,12 @@ type serviceUseCapabilitiesStub struct {
 }
 
 type serviceWorkspaceAuthorizerStub struct {
-	scope handlers.RuntimeWorkspaceAuthorization
+	scope domain.UseScope
 	err   error
 	calls int
 }
 
-func (stub *serviceWorkspaceAuthorizerStub) Authorize(_ context.Context, scope handlers.RuntimeWorkspaceAuthorization) error {
+func (stub *serviceWorkspaceAuthorizerStub) Authorize(_ context.Context, scope domain.UseScope) error {
 	stub.calls++
 	stub.scope = scope
 	return stub.err

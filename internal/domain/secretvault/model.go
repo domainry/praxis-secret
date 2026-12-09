@@ -20,13 +20,31 @@ func ValidIdentifier(value string) bool {
 }
 
 const (
-	MaxSecretValueBytes = 48 << 10
-	MaxUseGrantTTL      = 24 * time.Hour
-	PrincipalClockSkew  = 30 * time.Second
-	GatewayApplication  = "praxis-llm-gateway"
-	SecretAudience      = "praxis-secret"
-	NativeModelPurpose  = "native_model_provider"
+	MaxSecretValueBytes  = 48 << 10
+	MaxUseGrantTTL       = 24 * time.Hour
+	PrincipalClockSkew   = 30 * time.Second
+	GatewayApplication   = "praxis-llm-gateway"
+	GitBrokerApplication = "praxis-git-broker"
+	SecretAudience       = "praxis-secret"
+	NativeModelPurpose   = "native_model_provider"
+	GitRepositoryPurpose = "git_repository"
 )
+
+func UseApplicationForPurpose(purpose string) (string, bool) {
+	switch purpose {
+	case NativeModelPurpose:
+		return GatewayApplication, true
+	case GitRepositoryPurpose:
+		return GitBrokerApplication, true
+	default:
+		return "", false
+	}
+}
+
+func ValidUseProfile(applicationKey, audience, purpose string) bool {
+	expected, ok := UseApplicationForPurpose(purpose)
+	return ok && applicationKey == expected && audience == SecretAudience
+}
 
 var (
 	identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,190}$`)
@@ -269,11 +287,11 @@ type PendingUseGrant struct {
 func (value PendingUseGrant) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
 		!identifierPattern.MatchString(value.SecretID) || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
-		value.SecretVersion < 1 || value.ApplicationKey != GatewayApplication || value.Audience != SecretAudience ||
+		value.SecretVersion < 1 || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
 		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
 		!identifierPattern.MatchString(value.ConnectionKey) ||
 		!identifierPattern.MatchString(value.ConnectionRevision) ||
-		value.Purpose != NativeModelPurpose || value.IssuedAt.IsZero() || !value.ExpiresAt.After(value.IssuedAt) ||
+		value.IssuedAt.IsZero() || !value.ExpiresAt.After(value.IssuedAt) ||
 		value.ExpiresAt.Sub(value.IssuedAt) > MaxUseGrantTTL {
 		return ErrForbidden
 	}
@@ -316,9 +334,9 @@ func (value PendingUseGrant) Activate(authorizationRevision string) (UseGrant, e
 func (value UseGrant) Validate() error {
 	if !value.Active || !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
 		!identifierPattern.MatchString(value.SecretID) || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
-		value.SecretVersion < 1 || value.ApplicationKey != GatewayApplication || value.Audience != SecretAudience ||
+		value.SecretVersion < 1 || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
 		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
-		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) || value.Purpose != NativeModelPurpose ||
+		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) ||
 		!identifierPattern.MatchString(value.AuthorizationRevision) || value.IssuedAt.IsZero() ||
 		!value.ExpiresAt.After(value.IssuedAt) || value.ExpiresAt.Sub(value.IssuedAt) > MaxUseGrantTTL {
 		return ErrForbidden
@@ -352,9 +370,9 @@ func (value UseScope) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
 		!identifierPattern.MatchString(value.UserID) || !identifierPattern.MatchString(value.RuntimeID) ||
 		!identifierPattern.MatchString(value.WorkspaceID) ||
-		!identifierPattern.MatchString(value.SecretID) || value.ApplicationKey != GatewayApplication ||
-		value.Audience != SecretAudience || !identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
-		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) || value.Purpose != NativeModelPurpose ||
+		!identifierPattern.MatchString(value.SecretID) || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
+		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
+		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) ||
 		!identifierPattern.MatchString(value.AuthorizationRevision) || value.EvaluatedAt.IsZero() {
 		return ErrForbidden
 	}
@@ -410,10 +428,10 @@ type ManagedUseGrant struct {
 func (value ManagedUseGrant) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
 		!identifierPattern.MatchString(value.SecretID) || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
-		value.SecretVersion < 1 || value.ApplicationKey != GatewayApplication || value.Audience != SecretAudience ||
+		value.SecretVersion < 1 || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
 		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
 		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) ||
-		value.Purpose != NativeModelPurpose || value.IssuedAt.IsZero() || !value.ExpiresAt.After(value.IssuedAt) ||
+		value.IssuedAt.IsZero() || !value.ExpiresAt.After(value.IssuedAt) ||
 		value.ExpiresAt.Sub(value.IssuedAt) > MaxUseGrantTTL {
 		return ErrInvalid
 	}
@@ -573,9 +591,17 @@ func (value AuditEvent) validate(allowPendingUseVersion bool) error {
 		if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.RouteKey) ||
 			!identifierPattern.MatchString(value.RouteRevision) ||
 			!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) ||
-			value.Purpose != NativeModelPurpose {
+			!ValidUseProfile(useAuditApplication(value), value.Audience, value.Purpose) {
 			return ErrInvalid
 		}
 	}
 	return nil
+}
+
+func useAuditApplication(value AuditEvent) string {
+	if value.ApplicationKey != "" {
+		return value.ApplicationKey
+	}
+	application, _ := UseApplicationForPurpose(value.Purpose)
+	return application
 }

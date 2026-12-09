@@ -148,12 +148,12 @@ type fixedClock struct{}
 func (fixedClock) Now() time.Time { return testNow }
 
 type fakeWorkspaceAuthorizer struct {
-	scope RuntimeWorkspaceAuthorization
+	scope domain.UseScope
 	err   error
 	calls int
 }
 
-func (authorizer *fakeWorkspaceAuthorizer) Authorize(_ context.Context, scope RuntimeWorkspaceAuthorization) error {
+func (authorizer *fakeWorkspaceAuthorizer) Authorize(_ context.Context, scope domain.UseScope) error {
 	authorizer.calls++
 	authorizer.scope = scope
 	return authorizer.err

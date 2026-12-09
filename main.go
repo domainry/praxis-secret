@@ -156,7 +156,7 @@ func run() error {
 		return err
 	}
 	serviceHandler, err := secrethttp.NewService(secrethttp.ServiceDependencies{
-		Verifier: servicePrincipalVerifier, Capabilities: repository, Workspaces: workspaceAuthorizer,
+		Verifier: servicePrincipalVerifier, Capabilities: repository, Authorizer: workspaceAuthorizer,
 		Protector: protector, IDs: ids, Clock: clock, Auditor: repository,
 	})
 	if err != nil {

@@ -69,7 +69,7 @@ func (application *sqliteApplication) Use(ctx context.Context, command handlers.
 
 type allowRuntimeWorkspace struct{}
 
-func (allowRuntimeWorkspace) Authorize(context.Context, handlers.RuntimeWorkspaceAuthorization) error {
+func (allowRuntimeWorkspace) Authorize(context.Context, domain.UseScope) error {
 	return nil
 }
 

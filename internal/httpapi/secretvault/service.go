@@ -36,7 +36,7 @@ type ServiceSecurityAuditor interface {
 type ServiceDependencies struct {
 	Verifier     ServicePrincipalVerifier
 	Capabilities handlers.UseCapabilities
-	Workspaces   handlers.RuntimeWorkspaceAuthorizer
+	Authorizer   handlers.UseAuthorizer
 	Protector    handlers.ValueProtector
 	IDs          handlers.IDGenerator
 	Clock        handlers.Clock
@@ -46,7 +46,7 @@ type ServiceDependencies struct {
 type serviceHandler struct {
 	verifier     ServicePrincipalVerifier
 	capabilities handlers.UseCapabilities
-	workspaces   handlers.RuntimeWorkspaceAuthorizer
+	authorizer   handlers.UseAuthorizer
 	protector    handlers.ValueProtector
 	ids          handlers.IDGenerator
 	clock        handlers.Clock
@@ -55,12 +55,12 @@ type serviceHandler struct {
 }
 
 func NewService(dependencies ServiceDependencies) (http.Handler, error) {
-	if dependencies.Verifier == nil || dependencies.Capabilities == nil || dependencies.Workspaces == nil || dependencies.Protector == nil ||
+	if dependencies.Verifier == nil || dependencies.Capabilities == nil || dependencies.Authorizer == nil || dependencies.Protector == nil ||
 		dependencies.IDs == nil || dependencies.Clock == nil || dependencies.Auditor == nil {
 		return nil, errors.New("secret service dependencies are required")
 	}
 	handler := &serviceHandler{
-		verifier: dependencies.Verifier, capabilities: dependencies.Capabilities, workspaces: dependencies.Workspaces,
+		verifier: dependencies.Verifier, capabilities: dependencies.Capabilities, authorizer: dependencies.Authorizer,
 		protector: dependencies.Protector, ids: dependencies.IDs, clock: dependencies.Clock,
 		auditor: dependencies.Auditor,
 		mux:     http.NewServeMux(),
@@ -111,7 +111,8 @@ func (handler *serviceHandler) use(response http.ResponseWriter, request *http.R
 	}
 	if strings.TrimSpace(verified.WorkloadKeyID) == "" || verified.Assurance != serviceidentity.WorkloadKeyAssurance ||
 		len(verified.Grants) != 1 || verified.Grants[0] != useValueGrant || principal.TenantID == "" ||
-		principal.SubjectID != "service:"+domain.GatewayApplication || principal.ApplicationKey != domain.GatewayApplication ||
+		principal.SubjectID != "service:"+principal.ApplicationKey ||
+		(principal.ApplicationKey != domain.GatewayApplication && principal.ApplicationKey != domain.GitBrokerApplication) ||
 		principal.Audience != domain.SecretAudience || principal.AuthorizationRevision == "" ||
 		!principal.ValidAt(now) || principal.ExpiresAt.After(now.Add(maximumServiceTokenTimeToLive)) {
 		handler.reject(response, request, http.StatusForbidden, "forbidden", domain.ServiceRejectPrincipalScope, &principal)
@@ -122,7 +123,11 @@ func (handler *serviceHandler) use(response http.ResponseWriter, request *http.R
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ServiceRejectRequestBody, &principal)
 		return
 	}
-	value, err := handlers.Use(request.Context(), handler.capabilities, handler.workspaces, handler.protector, handler.ids, handler.clock, handlers.UseCommand{
+	if !domain.ValidUseProfile(principal.ApplicationKey, principal.Audience, strings.TrimSpace(input.Purpose)) {
+		handler.reject(response, request, http.StatusForbidden, "forbidden", domain.ServiceRejectPrincipalScope, &principal)
+		return
+	}
+	value, err := handlers.Use(request.Context(), handler.capabilities, handler.authorizer, handler.protector, handler.ids, handler.clock, handlers.UseCommand{
 		Principal: principal, UserID: input.UserID, RuntimeID: input.RuntimeID, WorkspaceID: input.WorkspaceID,
 		GrantID: input.GrantID, SecretID: input.SecretID,
 		RouteKey: input.RouteKey, RouteRevision: input.RouteRevision, ConnectionKey: input.ConnectionKey,

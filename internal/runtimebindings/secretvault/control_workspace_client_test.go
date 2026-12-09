@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	handlers "github.com/domainry/praxis-secret/internal/handlers/secretvault"
+	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
 )
 
 var controlWorkspaceTestNow = time.Date(2026, time.December, 10, 11, 0, 0, 0, time.UTC)
@@ -136,9 +136,13 @@ func testControlWorkspaceClient(tokens controlWorkspaceTokenSource, roundTripper
 	}
 }
 
-func validRuntimeWorkspaceAuthorization() handlers.RuntimeWorkspaceAuthorization {
-	return handlers.RuntimeWorkspaceAuthorization{
+func validRuntimeWorkspaceAuthorization() domain.UseScope {
+	return domain.UseScope{
 		TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+		GrantID: "grant-a", SecretID: "secret-a", ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
+		RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a",
+		ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
+		AuthorizationRevision: "revision-a", EvaluatedAt: controlWorkspaceTestNow,
 	}
 }
 

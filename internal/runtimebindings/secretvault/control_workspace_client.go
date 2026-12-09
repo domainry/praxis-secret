@@ -18,22 +18,23 @@ import (
 
 	"github.com/domainry/praxis-identity/serviceidentity"
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
-	handlers "github.com/domainry/praxis-secret/internal/handlers/secretvault"
 )
 
 const (
-	controlWorkspaceAudience       = "praxis-control"
-	controlWorkspaceResolutionPath = "/api/control-service/v1/runtime-workspaces/resolve"
-	maximumControlWorkspaceBytes   = 4 << 10
-	maximumControlTokenBytes       = 16 << 10
-	maximumControlTokenLifetime    = 5 * time.Minute
+	controlWorkspaceAudience        = "praxis-control"
+	controlWorkspaceResolutionPath  = "/api/control-service/v1/runtime-workspaces/resolve"
+	controlRepositoryResolutionPath = "/api/control-service/v1/repositories/resolve"
+	maximumControlWorkspaceBytes    = 4 << 10
+	maximumControlTokenBytes        = 16 << 10
+	maximumControlTokenLifetime     = 5 * time.Minute
 )
 
 var (
-	controlWorkspaceGrant = serviceidentity.Grant{Resource: "runtime_workspace", Action: "resolve"}
-	controlCGNATPrefix    = netip.MustParsePrefix("100.64.0.0/10")
-	controlAWSMetadataV6  = netip.MustParseAddr("fd00:ec2::254")
-	ErrControlWorkspace   = errors.New("Control Workspace authorization is unavailable")
+	controlWorkspaceGrant  = serviceidentity.Grant{Resource: "runtime_workspace", Action: "resolve"}
+	controlRepositoryGrant = serviceidentity.Grant{Resource: "repository", Action: "resolve"}
+	controlCGNATPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	controlAWSMetadataV6   = netip.MustParseAddr("fd00:ec2::254")
+	ErrControlWorkspace    = errors.New("Control Workspace authorization is unavailable")
 )
 
 type ControlWorkspaceClientConfig struct {
@@ -43,10 +44,11 @@ type ControlWorkspaceClientConfig struct {
 }
 
 type ControlWorkspaceClient struct {
-	endpoint *url.URL
-	tokens   controlWorkspaceTokenSource
-	client   *http.Client
-	now      func() time.Time
+	endpoint         *url.URL
+	tokens           controlWorkspaceTokenSource
+	repositoryTokens controlWorkspaceTokenSource
+	client           *http.Client
+	now              func() time.Time
 }
 
 type controlWorkspaceToken struct {
@@ -60,13 +62,14 @@ type controlWorkspaceTokenSource interface {
 
 type praxisControlWorkspaceTokenSource struct {
 	client *serviceidentity.Client
+	grant  serviceidentity.Grant
 }
 
 func (source praxisControlWorkspaceTokenSource) Token(ctx context.Context, tenantID string) (controlWorkspaceToken, error) {
 	if source.client == nil || ctx == nil || !domain.ValidIdentifier(tenantID) {
 		return controlWorkspaceToken{}, ErrControlWorkspace
 	}
-	token, err := source.client.Token(ctx, tenantID, controlWorkspaceAudience, []serviceidentity.Grant{controlWorkspaceGrant})
+	token, err := source.client.Token(ctx, tenantID, controlWorkspaceAudience, []serviceidentity.Grant{source.grant})
 	if err != nil {
 		return controlWorkspaceToken{}, ErrControlWorkspace
 	}
@@ -86,6 +89,28 @@ type controlWorkspaceResponse struct {
 	WorkspaceID string `json:"workspace_id"`
 }
 
+type controlRepositoryRequest struct {
+	UserID              string `json:"user_id"`
+	RuntimeID           string `json:"runtime_id"`
+	WorkspaceID         string `json:"workspace_id"`
+	RepositoryBindingID string `json:"repository_binding_id"`
+	BindingRevision     string `json:"binding_revision"`
+	Operation           string `json:"operation"`
+}
+
+type controlRepositoryResponse struct {
+	TenantID            string `json:"tenant_id"`
+	UserID              string `json:"user_id"`
+	RuntimeID           string `json:"runtime_id"`
+	WorkspaceID         string `json:"workspace_id"`
+	RepositoryBindingID string `json:"repository_binding_id"`
+	BindingRevision     string `json:"binding_revision"`
+	ConnectionID        string `json:"connection_id"`
+	ConnectionRevision  string `json:"connection_revision"`
+	CredentialSecretID  string `json:"credential_secret_id"`
+	CredentialGrantID   string `json:"credential_grant_id"`
+}
+
 type controlWorkspaceResolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
@@ -102,10 +127,14 @@ func NewControlWorkspaceClient(
 	if identity == nil {
 		return nil, ErrControlWorkspace
 	}
-	return newControlWorkspaceClient(
-		ctx, config, praxisControlWorkspaceTokenSource{client: identity}, net.DefaultResolver,
+	client, err := newControlWorkspaceClient(
+		ctx, config, praxisControlWorkspaceTokenSource{client: identity, grant: controlWorkspaceGrant}, net.DefaultResolver,
 		&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second},
 	)
+	if err == nil {
+		client.repositoryTokens = praxisControlWorkspaceTokenSource{client: identity, grant: controlRepositoryGrant}
+	}
+	return client, err
 }
 
 func newControlWorkspaceClient(
@@ -157,8 +186,9 @@ func newControlWorkspaceClient(
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	return &ControlWorkspaceClient{
-		endpoint: endpoint,
-		tokens:   tokens,
+		endpoint:         endpoint,
+		tokens:           tokens,
+		repositoryTokens: tokens,
 		client: &http.Client{
 			Transport: transport,
 			Timeout:   15 * time.Second,
@@ -178,13 +208,73 @@ func (client *ControlWorkspaceClient) CloseIdleConnections() {
 
 func (client *ControlWorkspaceClient) Authorize(
 	ctx context.Context,
-	scope handlers.RuntimeWorkspaceAuthorization,
+	scope domain.UseScope,
 ) error {
-	if client == nil || client.endpoint == nil || client.tokens == nil || client.client == nil || client.now == nil ||
-		ctx == nil || scope.Validate() != nil {
+	if client == nil || client.endpoint == nil || client.client == nil || client.now == nil || ctx == nil || scope.Validate() != nil {
 		return ErrControlWorkspace
 	}
-	token, err := client.tokens.Token(ctx, scope.TenantID)
+	switch scope.Purpose {
+	case domain.NativeModelPurpose:
+		return client.authorizeWorkspace(ctx, scope)
+	case domain.GitRepositoryPurpose:
+		return client.authorizeRepository(ctx, scope)
+	default:
+		return ErrControlWorkspace
+	}
+}
+
+func (client *ControlWorkspaceClient) authorizeWorkspace(ctx context.Context, scope domain.UseScope) error {
+	if client.tokens == nil {
+		return ErrControlWorkspace
+	}
+	payload, err := json.Marshal(controlWorkspaceRequest{
+		UserID: scope.UserID, RuntimeID: scope.RuntimeID, WorkspaceID: scope.WorkspaceID,
+	})
+	if err != nil {
+		return ErrControlWorkspace
+	}
+	defer clear(payload)
+	var result controlWorkspaceResponse
+	if client.callControl(ctx, scope.TenantID, controlWorkspaceResolutionPath, client.tokens, payload, &result) != nil ||
+		result.TenantID != scope.TenantID || result.UserID != scope.UserID || result.RuntimeID != scope.RuntimeID || result.WorkspaceID != scope.WorkspaceID {
+		return ErrControlWorkspace
+	}
+	return nil
+}
+
+func (client *ControlWorkspaceClient) authorizeRepository(ctx context.Context, scope domain.UseScope) error {
+	if client.repositoryTokens == nil {
+		return ErrControlWorkspace
+	}
+	payload, err := json.Marshal(controlRepositoryRequest{
+		UserID: scope.UserID, RuntimeID: scope.RuntimeID, WorkspaceID: scope.WorkspaceID,
+		RepositoryBindingID: scope.RouteKey, BindingRevision: scope.RouteRevision, Operation: "fetch",
+	})
+	if err != nil {
+		return ErrControlWorkspace
+	}
+	defer clear(payload)
+	var result controlRepositoryResponse
+	if client.callControl(ctx, scope.TenantID, controlRepositoryResolutionPath, client.repositoryTokens, payload, &result) != nil ||
+		result.TenantID != scope.TenantID || result.UserID != scope.UserID || result.RuntimeID != scope.RuntimeID ||
+		result.WorkspaceID != scope.WorkspaceID || result.RepositoryBindingID != scope.RouteKey ||
+		result.BindingRevision != scope.RouteRevision || result.ConnectionID != scope.ConnectionKey ||
+		result.ConnectionRevision != scope.ConnectionRevision || result.CredentialSecretID != scope.SecretID ||
+		result.CredentialGrantID != scope.GrantID {
+		return ErrControlWorkspace
+	}
+	return nil
+}
+
+func (client *ControlWorkspaceClient) callControl(
+	ctx context.Context,
+	tenantID string,
+	path string,
+	tokens controlWorkspaceTokenSource,
+	payload []byte,
+	result any,
+) error {
+	token, err := tokens.Token(ctx, tenantID)
 	if err != nil {
 		return ErrControlWorkspace
 	}
@@ -199,15 +289,8 @@ func (client *ControlWorkspaceClient) Authorize(
 			return ErrControlWorkspace
 		}
 	}
-	payload, err := json.Marshal(controlWorkspaceRequest{
-		UserID: scope.UserID, RuntimeID: scope.RuntimeID, WorkspaceID: scope.WorkspaceID,
-	})
-	if err != nil {
-		return ErrControlWorkspace
-	}
-	defer clear(payload)
 	target := *client.endpoint
-	target.Path = controlWorkspaceResolutionPath
+	target.Path = path
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(payload))
 	if err != nil {
 		return ErrControlWorkspace
@@ -231,12 +314,9 @@ func (client *ControlWorkspaceClient) Authorize(
 	if mediaErr != nil || mediaType != "application/json" || len(parameters) != 0 || rejectControlDuplicateJSONNames(content) != nil {
 		return ErrControlWorkspace
 	}
-	var result controlWorkspaceResponse
 	decoder := json.NewDecoder(bytes.NewReader(content))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&result) != nil || decoder.Decode(&struct{}{}) != io.EOF ||
-		result.TenantID != scope.TenantID || result.UserID != scope.UserID ||
-		result.RuntimeID != scope.RuntimeID || result.WorkspaceID != scope.WorkspaceID {
+	if decoder.Decode(result) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return ErrControlWorkspace
 	}
 	return nil
