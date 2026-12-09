@@ -1,4 +1,4 @@
 /data/
-/config/service-callers.json
-/config/tokens/
-/domainry-secret
+/praxis-secret
+/frontend/node_modules/
+*.tsbuildinfo

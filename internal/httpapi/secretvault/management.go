@@ -1,0 +1,626 @@
+package secretvault
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	identitysdk "github.com/domainry/domainry-identity-sdk"
+	identityhttp "github.com/domainry/domainry-identity-sdk/httpmiddleware"
+	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
+	handlers "github.com/domainry/praxis-secret/internal/handlers/secretvault"
+)
+
+type ManagementCapabilities interface {
+	handlers.CreateCapabilities
+	handlers.ListCapabilities
+	handlers.RotateCapabilities
+	handlers.RevokeCapabilities
+	handlers.IssueUseGrantCapabilities
+	handlers.ListUseGrantCapabilities
+	handlers.RevokeUseGrantCapabilities
+}
+
+type ManagementSecurityAuditor interface {
+	RecordManagementSecurityEvent(context.Context, domain.ManagementSecurityEvent) error
+}
+
+type ManagementRateLimiter interface {
+	AllowManagementRequest(context.Context, domain.ManagementRateLimitRequest) (domain.ManagementRateLimitDecision, error)
+}
+
+type ManagementDependencies struct {
+	Authenticator  identitysdk.PrincipalAuthenticator
+	Authorization  identitysdk.Authorization
+	Capabilities   ManagementCapabilities
+	Protector      handlers.ValueProtector
+	Fingerprinter  handlers.Fingerprinter
+	IDs            handlers.IDGenerator
+	Clock          handlers.Clock
+	Auditor        ManagementSecurityAuditor
+	RateLimiter    ManagementRateLimiter
+	AllowedOrigins []string
+	Development    bool
+}
+
+type managementHandler struct {
+	mux            *http.ServeMux
+	security       *identityhttp.Middleware
+	authorization  identitysdk.Authorization
+	capabilities   ManagementCapabilities
+	protector      handlers.ValueProtector
+	fingerprinter  handlers.Fingerprinter
+	ids            handlers.IDGenerator
+	clock          handlers.Clock
+	auditor        ManagementSecurityAuditor
+	rateLimiter    ManagementRateLimiter
+	allowedOrigins map[string]bool
+	development    bool
+}
+
+func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
+	if dependencies.Authenticator == nil || dependencies.Authorization == nil || dependencies.Capabilities == nil ||
+		dependencies.Protector == nil || dependencies.Fingerprinter == nil || dependencies.IDs == nil || dependencies.Clock == nil ||
+		dependencies.Auditor == nil || dependencies.RateLimiter == nil || validateEndpointPolicies(managementEndpointPolicies) != nil {
+		return nil, errors.New("secret management dependencies are required")
+	}
+	allowedOrigins := make(map[string]bool, len(dependencies.AllowedOrigins))
+	for _, raw := range dependencies.AllowedOrigins {
+		origin, err := canonicalOrigin(raw, dependencies.Development)
+		if err != nil {
+			return nil, err
+		}
+		allowedOrigins[origin] = true
+	}
+	if len(allowedOrigins) == 0 {
+		return nil, errors.New("secret management origins are required")
+	}
+	handler := &managementHandler{
+		mux: http.NewServeMux(), authorization: dependencies.Authorization,
+		capabilities: dependencies.Capabilities, protector: dependencies.Protector,
+		fingerprinter: dependencies.Fingerprinter, ids: dependencies.IDs, clock: dependencies.Clock,
+		auditor: dependencies.Auditor, rateLimiter: dependencies.RateLimiter,
+		allowedOrigins: allowedOrigins, development: dependencies.Development,
+	}
+	security, err := identityhttp.New(dependencies.Authenticator, identityhttp.WithErrorWriter(handler.identityError))
+	if err != nil {
+		return nil, err
+	}
+	handler.security = security
+	for _, policy := range managementEndpointPolicies {
+		endpoint, err := handler.endpoint(policy)
+		if err != nil {
+			return nil, err
+		}
+		if policy.Reauthorization {
+			endpoint = handler.requireReauthorization(policy, endpoint)
+		}
+		endpoint = handler.enforceRateLimit(policy, endpoint)
+		endpoint = handler.requireCapability(policy, endpoint)
+		endpoint = handler.requirePasswordChanged(endpoint)
+		endpoint = security.Authenticate(endpoint)
+		endpoint = handler.enforceRequestShape(policy, endpoint)
+		endpoint = handler.enforceCORS(policy, endpoint)
+		endpoint = handler.withPolicy(policy, endpoint)
+		handler.mux.Handle(policy.Method+" "+policy.Path, endpoint)
+	}
+	return handler, nil
+}
+
+func (handler *managementHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
+	setSecurityHeaders(response)
+	if handler.preflight(response, request) {
+		return
+	}
+	handler.mux.ServeHTTP(response, request)
+}
+
+func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler, error) {
+	var endpoint http.HandlerFunc
+	switch {
+	case strings.HasSuffix(policy.ID, ".grants.list"):
+		endpoint = handler.listUseGrants
+	case strings.HasSuffix(policy.ID, ".list"):
+		endpoint = handler.list
+	case strings.HasSuffix(policy.ID, ".create"):
+		endpoint = handler.create
+	case strings.HasSuffix(policy.ID, ".rotate"):
+		endpoint = handler.rotate
+	case strings.HasSuffix(policy.ID, ".grant_revoke"):
+		endpoint = handler.revokeUseGrant
+	case strings.HasSuffix(policy.ID, ".revoke"):
+		endpoint = handler.revoke
+	case strings.HasSuffix(policy.ID, ".grant"):
+		endpoint = handler.issueUseGrant
+	default:
+		return nil, errors.New("management endpoint policy has no handler")
+	}
+	return endpoint, nil
+}
+
+type createRequest struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	SecretValue []byte `json:"secret_value"`
+}
+
+type rotateRequest struct {
+	ExpectedVersion int64  `json:"expected_version"`
+	SecretValue     []byte `json:"secret_value"`
+}
+
+type revokeRequest struct {
+	ExpectedVersion int64  `json:"expected_version"`
+	Reason          string `json:"reason"`
+}
+
+type issueUseGrantRequest struct {
+	RouteKey           string `json:"route_key"`
+	RouteRevision      string `json:"route_revision"`
+	ConnectionKey      string `json:"connection_key"`
+	ConnectionRevision string `json:"connection_revision"`
+	Purpose            string `json:"purpose"`
+	ExpiresInSeconds   int64  `json:"expires_in_seconds"`
+}
+
+type revokeUseGrantRequest struct {
+	Reason string `json:"reason"`
+}
+
+type useGrantResponse struct {
+	GrantID            string    `json:"grant_id"`
+	SecretID           string    `json:"secret_id"`
+	RouteKey           string    `json:"route_key"`
+	RouteRevision      string    `json:"route_revision"`
+	ConnectionKey      string    `json:"connection_key"`
+	ConnectionRevision string    `json:"connection_revision"`
+	Purpose            string    `json:"purpose"`
+	Status             string    `json:"status"`
+	ExpiresAt          time.Time `json:"expires_at"`
+}
+
+type managedUseGrantResponse struct {
+	GrantID            string     `json:"grant_id"`
+	SecretID           string     `json:"secret_id"`
+	SecretVersion      int64      `json:"secret_version"`
+	RouteKey           string     `json:"route_key"`
+	RouteRevision      string     `json:"route_revision"`
+	ConnectionKey      string     `json:"connection_key"`
+	ConnectionRevision string     `json:"connection_revision"`
+	Purpose            string     `json:"purpose"`
+	Status             string     `json:"status"`
+	IssuedAt           time.Time  `json:"issued_at"`
+	ExpiresAt          time.Time  `json:"expires_at"`
+	RevokedAt          *time.Time `json:"revoked_at,omitempty"`
+}
+
+type useGrantListResponse struct {
+	Items      []managedUseGrantResponse `json:"items"`
+	NextCursor string                    `json:"next_cursor,omitempty"`
+}
+
+type useGrantRevocationResponse struct {
+	GrantID   string    `json:"grant_id"`
+	SecretID  string    `json:"secret_id"`
+	Status    string    `json:"status"`
+	RevokedAt time.Time `json:"revoked_at"`
+}
+
+type metadataResponse struct {
+	SecretID      string           `json:"secret_id"`
+	OwnerType     domain.OwnerType `json:"owner_type"`
+	Name          string           `json:"name"`
+	Kind          string           `json:"kind"`
+	Status        domain.Status    `json:"status"`
+	Version       int64            `json:"version"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+	LastRotatedAt time.Time        `json:"last_rotated_at"`
+}
+
+type metadataListResponse struct {
+	Items      []metadataResponse `json:"items"`
+	NextCursor string             `json:"next_cursor,omitempty"`
+}
+
+func (handler *managementHandler) list(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	pageRequest, err := metadataPageRequest(request, policy.OwnerType)
+	if err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectPagination)
+		return
+	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	page, err := handlers.List(request.Context(), handler.capabilities, handler.clock, principal, pageRequest)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	next, err := encodeMetadataCursor(page.Next, policy.OwnerType)
+	if err != nil {
+		handler.reject(response, request, http.StatusServiceUnavailable, "unavailable", domain.ManagementRejectDependencyUnavailable)
+		return
+	}
+	output := make([]metadataResponse, len(page.Items))
+	for index, item := range page.Items {
+		output[index] = metadataDTO(item)
+	}
+	writeManagementJSON(response, http.StatusOK, metadataListResponse{Items: output, NextCursor: next})
+}
+
+func metadataPageRequest(request *http.Request, ownerType domain.OwnerType) (handlers.MetadataPageRequest, error) {
+	limit, cursor, err := metadataPaginationQuery(request)
+	if err != nil {
+		return handlers.MetadataPageRequest{}, err
+	}
+	after, err := decodeMetadataCursor(cursor, ownerType)
+	if err != nil {
+		return handlers.MetadataPageRequest{}, domain.ErrInvalid
+	}
+	return handlers.MetadataPageRequest{Limit: limit, After: after}, nil
+}
+
+func metadataPaginationQuery(request *http.Request) (int, string, error) {
+	return paginationQuery(request, handlers.MaximumMetadataPageSize)
+}
+
+func paginationQuery(request *http.Request, maximum int) (int, string, error) {
+	values, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		return 0, "", domain.ErrInvalid
+	}
+	for key, entries := range values {
+		if key != "limit" && key != "cursor" || len(entries) != 1 || strings.TrimSpace(entries[0]) == "" {
+			return 0, "", domain.ErrInvalid
+		}
+	}
+	limit := 0
+	if entries, exists := values["limit"]; exists {
+		parsed, err := strconv.ParseUint(strings.TrimSpace(entries[0]), 10, 16)
+		if err != nil || parsed == 0 || parsed > uint64(maximum) {
+			return 0, "", domain.ErrInvalid
+		}
+		limit = int(parsed)
+	}
+	cursor := ""
+	if entries, exists := values["cursor"]; exists {
+		cursor = strings.TrimSpace(entries[0])
+	}
+	return limit, cursor, nil
+}
+
+func (handler *managementHandler) listUseGrants(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	secretID := strings.TrimSpace(request.PathValue("secretID"))
+	if !domain.ValidIdentifier(secretID) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectPagination)
+		return
+	}
+	limit, cursor, err := paginationQuery(request, handlers.MaximumUseGrantPageSize)
+	if err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectPagination)
+		return
+	}
+	after, err := decodeUseGrantCursor(cursor, policy.OwnerType, secretID)
+	if err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectPagination)
+		return
+	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	page, err := handlers.ListUseGrants(
+		request.Context(), handler.capabilities, handler.clock, principal, secretID,
+		handlers.UseGrantPageRequest{Limit: limit, After: after},
+	)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	next, err := encodeUseGrantCursor(page.Next, policy.OwnerType, secretID)
+	if err != nil {
+		handler.reject(response, request, http.StatusServiceUnavailable, "unavailable", domain.ManagementRejectDependencyUnavailable)
+		return
+	}
+	now := handler.clock.Now().UTC()
+	items := make([]managedUseGrantResponse, len(page.Items))
+	for index, grant := range page.Items {
+		items[index] = managedUseGrantDTO(grant, now)
+	}
+	writeManagementJSON(response, http.StatusOK, useGrantListResponse{Items: items, NextCursor: next})
+}
+
+func (handler *managementHandler) create(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	var input createRequest
+	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+		erase(input.SecretValue)
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+		return
+	}
+	defer erase(input.SecretValue)
+	if !validPlainText(input.Name, 160) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectTextField)
+		return
+	}
+	value, err := domain.NewSecretValue(input.SecretValue)
+	if err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretValue)
+		return
+	}
+	defer value.Destroy()
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	owner := domain.Owner{Type: policy.OwnerType}
+	if policy.OwnerType == domain.OwnerUser {
+		owner.UserID = principal.SubjectID
+	}
+	metadata, replayed, err := handlers.Create(
+		request.Context(), handler.capabilities, handler.protector, handler.fingerprinter, handler.ids, handler.clock,
+		handlers.CreateCommand{
+			Principal: principal, Owner: owner, Name: input.Name, Kind: input.Kind, Value: value,
+			IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+		},
+	)
+	handler.writeMutationResult(response, request, http.StatusCreated, metadata, replayed, err)
+}
+
+func (handler *managementHandler) rotate(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	var input rotateRequest
+	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+		erase(input.SecretValue)
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+		return
+	}
+	defer erase(input.SecretValue)
+	value, err := domain.NewSecretValue(input.SecretValue)
+	if err != nil || input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretRotation)
+		return
+	}
+	defer value.Destroy()
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	metadata, replayed, err := handlers.Rotate(
+		request.Context(), handler.capabilities, handler.protector, handler.fingerprinter, handler.ids, handler.clock,
+		handlers.RotateCommand{
+			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: input.ExpectedVersion,
+			Value: value, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+		},
+	)
+	handler.writeMutationResult(response, request, http.StatusOK, metadata, replayed, err)
+}
+
+func (handler *managementHandler) revoke(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	var input revokeRequest
+	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+		return
+	}
+	if input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) || !validPlainText(input.Reason, 256) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretRevocation)
+		return
+	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	metadata, replayed, err := handlers.Revoke(
+		request.Context(), handler.capabilities, handler.fingerprinter, handler.ids, handler.clock,
+		handlers.RevokeCommand{
+			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: input.ExpectedVersion,
+			Reason: input.Reason, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+		},
+	)
+	handler.writeMutationResult(response, request, http.StatusOK, metadata, replayed, err)
+}
+
+func (handler *managementHandler) issueUseGrant(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	var input issueUseGrantRequest
+	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+		return
+	}
+	if !validIdentifier(request.PathValue("secretID")) || input.ExpiresInSeconds < 1 ||
+		input.ExpiresInSeconds > int64(domain.MaxUseGrantTTL/time.Second) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectUseGrant)
+		return
+	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	grant, replayed, err := handlers.IssueUseGrant(
+		request.Context(), handler.capabilities, handler.fingerprinter, handler.ids, handler.clock,
+		handlers.IssueUseGrantCommand{
+			Principal: principal, SecretID: request.PathValue("secretID"), RouteKey: input.RouteKey, RouteRevision: input.RouteRevision,
+			ConnectionKey: input.ConnectionKey, ConnectionRevision: input.ConnectionRevision, Purpose: input.Purpose,
+			TTL:            time.Duration(input.ExpiresInSeconds) * time.Second,
+			IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+		},
+	)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	status := http.StatusCreated
+	if replayed {
+		response.Header().Set("Idempotency-Replayed", "true")
+		status = http.StatusOK
+	}
+	writeManagementJSON(response, status, useGrantResponse{
+		GrantID: grant.GrantID, SecretID: grant.SecretID, RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
+		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision, Purpose: grant.Purpose,
+		Status: "pending_activation", ExpiresAt: grant.ExpiresAt.UTC(),
+	})
+}
+
+func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, request *http.Request) {
+	policy := endpointPolicyFromContext(request.Context())
+	var input revokeUseGrantRequest
+	if err := decodeManagementJSON(response, request, policy.BodyLimit, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+		return
+	}
+	if !validIdentifier(request.PathValue("secretID")) || !validIdentifier(request.PathValue("grantID")) ||
+		!validPlainText(input.Reason, 256) {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectUseGrantRevocation)
+		return
+	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	revocation, replayed, err := handlers.RevokeUseGrant(
+		request.Context(), handler.capabilities, handler.fingerprinter, handler.ids, handler.clock,
+		handlers.RevokeUseGrantCommand{
+			Principal: principal, SecretID: request.PathValue("secretID"), GrantID: request.PathValue("grantID"),
+			Reason: input.Reason, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+		},
+	)
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	if replayed {
+		response.Header().Set("Idempotency-Replayed", "true")
+	}
+	writeManagementJSON(response, http.StatusOK, useGrantRevocationResponse{
+		GrantID: revocation.GrantID, SecretID: revocation.SecretID, Status: "revoked", RevokedAt: revocation.RevokedAt.UTC(),
+	})
+}
+
+func (handler *managementHandler) managementPrincipal(request *http.Request, policy EndpointPolicy) (domain.Principal, error) {
+	principal, ok := identitysdk.PrincipalFromContext(request.Context())
+	now := handler.clock.Now().UTC()
+	if !ok || !principal.Known || principal.AccessBundle == nil || !principal.HasPermission(string(policy.Capability)) ||
+		principal.AccessBundle.ExpiresAt.IsZero() || !principal.AccessBundle.ExpiresAt.After(now) ||
+		string(principal.AccessBundle.AuthorizationRevision) != principal.AuthorizationRevision ||
+		string(principal.AccessBundle.Subject.TenantID) != principal.TenantID ||
+		string(principal.AccessBundle.Subject.SubjectID) != principal.UserID {
+		return domain.Principal{}, domain.ErrForbidden
+	}
+	value := domain.Principal{
+		Type: domain.PrincipalHuman, TenantID: principal.TenantID, SubjectID: principal.UserID,
+		Audience: domain.SecretAudience, AuthorizationRevision: principal.AuthorizationRevision,
+		Capabilities: []domain.Capability{policy.Capability}, IssuedAt: now, ExpiresAt: principal.AccessBundle.ExpiresAt.UTC(),
+	}
+	if value.Validate() != nil {
+		return domain.Principal{}, domain.ErrForbidden
+	}
+	return value, nil
+}
+
+func (handler *managementHandler) writeMutationResult(
+	response http.ResponseWriter,
+	request *http.Request,
+	createdStatus int,
+	metadata domain.Metadata,
+	replayed bool,
+	err error,
+) {
+	if err != nil {
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	if replayed {
+		response.Header().Set("Idempotency-Replayed", "true")
+		createdStatus = http.StatusOK
+	}
+	writeManagementJSON(response, createdStatus, metadataDTO(metadata))
+}
+
+func (handler *managementHandler) writeManagementError(response http.ResponseWriter, request *http.Request, err error) {
+	switch {
+	case errors.Is(err, domain.ErrForbidden):
+		handler.reject(response, request, http.StatusForbidden, "forbidden", domain.ManagementRejectBusinessForbidden)
+	case errors.Is(err, domain.ErrNotFound):
+		handler.reject(response, request, http.StatusNotFound, "not_found", domain.ManagementRejectBusinessNotFound)
+	case errors.Is(err, domain.ErrConflict):
+		handler.reject(response, request, http.StatusConflict, "conflict", domain.ManagementRejectBusinessConflict)
+	case errors.Is(err, domain.ErrInvalid):
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectBusinessInvalid)
+	default:
+		handler.reject(response, request, http.StatusServiceUnavailable, "unavailable", domain.ManagementRejectDependencyUnavailable)
+	}
+}
+
+func metadataDTO(metadata domain.Metadata) metadataResponse {
+	return metadataResponse{
+		SecretID: metadata.SecretID, OwnerType: metadata.Owner.Type, Name: metadata.Name, Kind: metadata.Kind,
+		Status: metadata.Status, Version: metadata.Version, CreatedAt: metadata.CreatedAt.UTC(),
+		UpdatedAt: metadata.UpdatedAt.UTC(), LastRotatedAt: metadata.LastRotatedAt.UTC(),
+	}
+}
+
+func managedUseGrantDTO(grant domain.ManagedUseGrant, now time.Time) managedUseGrantResponse {
+	status := "pending_activation"
+	switch {
+	case !grant.RevokedAt.IsZero():
+		status = "revoked"
+	case !grant.ExpiresAt.After(now):
+		status = "expired"
+	case grant.Active:
+		status = "active"
+	}
+	var revokedAt *time.Time
+	if !grant.RevokedAt.IsZero() {
+		value := grant.RevokedAt.UTC()
+		revokedAt = &value
+	}
+	return managedUseGrantResponse{
+		GrantID: grant.GrantID, SecretID: grant.SecretID, SecretVersion: grant.SecretVersion,
+		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
+		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision,
+		Purpose: grant.Purpose, Status: status, IssuedAt: grant.IssuedAt.UTC(), ExpiresAt: grant.ExpiresAt.UTC(), RevokedAt: revokedAt,
+	}
+}
+
+func decodeManagementJSON(response http.ResponseWriter, request *http.Request, limit int64, target any) error {
+	request.Body = http.MaxBytesReader(response, request.Body, limit)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("management request body contains trailing data")
+	}
+	return nil
+}
+
+func validPlainText(value string, maximum int) bool {
+	if value == "" || len(value) > maximum || strings.TrimSpace(value) != value || strings.ContainsAny(value, "<>") {
+		return false
+	}
+	for _, character := range value {
+		if character < 0x20 || character == 0x7f {
+			return false
+		}
+	}
+	return true
+}

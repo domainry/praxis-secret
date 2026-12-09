@@ -1,16 +1,18 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/domainry-secret .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/praxis-secret .
 
 FROM alpine:3.22
-RUN addgroup -S domainry && adduser -S -G domainry domainry
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S praxis \
+    && adduser -S -G praxis praxis
 WORKDIR /app
-COPY --from=build /out/domainry-secret /usr/local/bin/domainry-secret
-RUN mkdir -p /app/data /app/config /var/lib/domainry-secret \
-    && chown -R domainry:domainry /app /var/lib/domainry-secret
-USER domainry
+COPY --from=build /out/praxis-secret /usr/local/bin/praxis-secret
+RUN mkdir -p /app/data /app/config /var/lib/praxis-secret \
+    && chown -R praxis:praxis /app /var/lib/praxis-secret
+USER praxis
 EXPOSE 31942
-ENTRYPOINT ["/usr/local/bin/domainry-secret"]
+ENTRYPOINT ["/usr/local/bin/praxis-secret"]
