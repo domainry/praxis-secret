@@ -102,6 +102,25 @@ type UseCapabilities interface {
 	LoadForUse(context.Context, domain.UseScope, domain.AuditEvent) (UseRecord, error)
 }
 
+type RuntimeWorkspaceAuthorization struct {
+	TenantID    string
+	UserID      string
+	RuntimeID   string
+	WorkspaceID string
+}
+
+func (value RuntimeWorkspaceAuthorization) Validate() error {
+	if !domain.ValidIdentifier(value.TenantID) || !domain.ValidIdentifier(value.UserID) ||
+		!domain.ValidIdentifier(value.RuntimeID) || !domain.ValidIdentifier(value.WorkspaceID) {
+		return domain.ErrForbidden
+	}
+	return nil
+}
+
+type RuntimeWorkspaceAuthorizer interface {
+	Authorize(context.Context, RuntimeWorkspaceAuthorization) error
+}
+
 type IssueUseGrantCapabilities interface {
 	Metadata(context.Context, string, string) (domain.Metadata, error)
 	IssueUseGrant(context.Context, domain.PendingUseGrant, Mutation) (domain.PendingUseGrant, bool, error)
@@ -479,6 +498,9 @@ func Revoke(
 
 type UseCommand struct {
 	Principal          domain.Principal
+	UserID             string
+	RuntimeID          string
+	WorkspaceID        string
 	GrantID            string
 	SecretID           string
 	RouteKey           string
@@ -623,6 +645,7 @@ func RevokeUseGrant(
 func Use(
 	ctx context.Context,
 	capabilities UseCapabilities,
+	workspaces RuntimeWorkspaceAuthorizer,
 	protector ValueProtector,
 	ids IDGenerator,
 	clock Clock,
@@ -633,13 +656,18 @@ func Use(
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
 	now := clock.Now().UTC()
-	if capabilities == nil || protector == nil || ids == nil ||
+	if capabilities == nil || workspaces == nil || protector == nil || ids == nil ||
 		!principal.ValidAt(now) || principal.Type != domain.PrincipalService ||
 		principal.ApplicationKey != domain.GatewayApplication || !principal.Allows(domain.CapabilityUseValue) {
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
+	workspace := RuntimeWorkspaceAuthorization{
+		TenantID: principal.TenantID, UserID: strings.TrimSpace(command.UserID),
+		RuntimeID: strings.TrimSpace(command.RuntimeID), WorkspaceID: strings.TrimSpace(command.WorkspaceID),
+	}
 	scope := domain.UseScope{
 		GrantID: strings.TrimSpace(command.GrantID), TenantID: principal.TenantID,
+		UserID: workspace.UserID, RuntimeID: workspace.RuntimeID, WorkspaceID: workspace.WorkspaceID,
 		SecretID: strings.TrimSpace(command.SecretID), ApplicationKey: principal.ApplicationKey,
 		Audience: principal.Audience,
 		RouteKey: strings.TrimSpace(command.RouteKey), RouteRevision: strings.TrimSpace(command.RouteRevision),
@@ -648,6 +676,9 @@ func Use(
 		Purpose:            strings.TrimSpace(command.Purpose), AuthorizationRevision: principal.AuthorizationRevision, EvaluatedAt: now,
 	}
 	if scope.Validate() != nil {
+		return domain.SecretValue{}, domain.ErrForbidden
+	}
+	if workspace.Validate() != nil || workspaces.Authorize(ctx, workspace) != nil {
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
 	eventID, err := ids.NewID("event")

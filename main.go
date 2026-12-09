@@ -124,6 +124,14 @@ func run() error {
 	if err := identityclient.ReconcilePermissions(startupContext, serviceIdentity, identityConfig.CatalogTenantID); err != nil {
 		return err
 	}
+	workspaceAuthorizer, err := bindings.NewControlWorkspaceClient(startupContext, bindings.ControlWorkspaceClientConfig{
+		Endpoint: strings.TrimSpace(os.Getenv("PRAXIS_CONTROL_SERVICE_ENDPOINT")), Development: identityConfig.Development,
+		DevelopmentHost: strings.TrimSpace(os.Getenv("PRAXIS_SECRET_DEVELOPMENT_CONTROL_HOST")),
+	}, serviceIdentity)
+	if err != nil {
+		return err
+	}
+	defer workspaceAuthorizer.CloseIdleConnections()
 	clock := bindings.SystemClock{}
 	ids := bindings.RandomIDGenerator{}
 	allowedOrigins, err := secrethttp.ParseAllowedOrigins(os.Getenv("PRAXIS_SECRET_MANAGEMENT_ALLOWED_ORIGINS"), identityConfig.Development)
@@ -148,7 +156,7 @@ func run() error {
 		return err
 	}
 	serviceHandler, err := secrethttp.NewService(secrethttp.ServiceDependencies{
-		Verifier: servicePrincipalVerifier, Capabilities: repository,
+		Verifier: servicePrincipalVerifier, Capabilities: repository, Workspaces: workspaceAuthorizer,
 		Protector: protector, IDs: ids, Clock: clock, Auditor: repository,
 	})
 	if err != nil {
@@ -160,7 +168,7 @@ func run() error {
 	}
 	healthHandler := httpapi.NewHealthHandler(func(ctx context.Context) error {
 		if repository == nil || protector == nil || fingerprinter == nil || identity.Authenticator() == nil ||
-			identity.Authorization() == nil || servicePrincipalVerifier == nil {
+			identity.Authorization() == nil || servicePrincipalVerifier == nil || workspaceAuthorizer == nil {
 			return errors.New("secret application unavailable")
 		}
 		return host.Database().PingContext(ctx)

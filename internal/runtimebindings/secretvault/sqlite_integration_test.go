@@ -59,7 +59,18 @@ func (application *sqliteApplication) ListPage(
 }
 
 func (application *sqliteApplication) Use(ctx context.Context, command handlers.UseCommand) (domain.SecretValue, error) {
-	return handlers.Use(ctx, application.repository, application.protector, application.ids, application.clock, command)
+	if command.UserID == "" {
+		command.UserID = "user-a"
+		command.RuntimeID = "runtime-a"
+		command.WorkspaceID = "workspace-a"
+	}
+	return handlers.Use(ctx, application.repository, allowRuntimeWorkspace{}, application.protector, application.ids, application.clock, command)
+}
+
+type allowRuntimeWorkspace struct{}
+
+func (allowRuntimeWorkspace) Authorize(context.Context, handlers.RuntimeWorkspaceAuthorization) error {
+	return nil
 }
 
 func (application *sqliteApplication) IssueUseGrant(ctx context.Context, command handlers.IssueUseGrantCommand) (domain.PendingUseGrant, bool, error) {

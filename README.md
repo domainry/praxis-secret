@@ -29,7 +29,7 @@ Console 只通过签名 Catalog 加载 `/secrets/mine` 和 `/secrets/tenant`。�
 
 旧静态 Caller Token、`/v1/secret-leases`、Node Redeem 和 SDK 已删除。Human 管理面通过正式发布的 `github.com/domainry/domainry-identity-sdk v0.1.54` 全局 Application Binding 接入 Human Principal 和在线授权，不使用 `replace`、`go.work`、vendor、源码复制或本地 path 依赖。Service Use 数据面使用 `github.com/domainry/praxis-identity/serviceidentity` 本地验证 `praxis-service+jwt`：只信任安全文件边界加载的 Identity JWKS、固定 Audience `praxis-secret`、唯一 Grant `secret_value.use`、Workload-Key Assurance、最长五分钟 TTL 和精确的 Gateway Application。验签不再向 Identity 发送 Token，也不再持有 Application Service Verifier 静态凭据。
 
-Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-owned Secret，并可为精确 Route Key + Route Revision、Connection Key + Connection Revision、Purpose 和 TTL 签发 Pending Use Grant；Tenant/User 只能来自已验证 Principal。列表使用最大 200 条的 Keyset Pagination，按不可变的 `(created_at_ms DESC, secret_id ASC)` 稳定翻页，游标绑定 User-private/Tenant-owned 类型，不能使用 OFFSET 或静默截断。浏览器不能提交 Gateway Authorization Revision，首次通过当前 Service Token 验证的 `praxis-llm-gateway` Use 会在同一事务中把 Service Authorization Revision 固定到 Grant，后续不同 Revision 不能复用。Pending/Active Grant 都支持 Owner 管理面原子撤销，撤销使用显式 `revoked_at_ms`，与“尚未激活”状态物理区分；相同幂等键返回原撤销结果，不同键不能重复改写。Service Use 面以原始 `application/octet-stream` 返回本次授权的值。SQLite、PostgreSQL、MySQL 和 TiDB 已通过同一数据库事务与隔离合同；可选 AWS Secrets Manager 托管创建 Backend 已完成代码级合同和故障注入测试，但客户预置完整 ARN 模式、真实 AWS 集成 Gate 和 Gateway Binary 正式调用 Adapter 仍未完成，因此当前版本仍不是可投入生产的完整 Secret 产品。
+Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-owned Secret，并可为精确 Route Key + Route Revision、Connection Key + Connection Revision、Purpose 和 TTL 签发 Pending Use Grant；Tenant/User 只能来自已验证 Principal。列表使用最大 200 条的 Keyset Pagination，按不可变的 `(created_at_ms DESC, secret_id ASC)` 稳定翻页，游标绑定 User-private/Tenant-owned 类型，不能使用 OFFSET 或静默截断。浏览器不能提交 Gateway Authorization Revision，首次通过当前 Service Token 验证的 `praxis-llm-gateway` Use 会在同一事务中把 Service Authorization Revision 固定到 Grant，后续不同 Revision 不能复用。Pending/Active Grant 都支持 Owner 管理面原子撤销，撤销使用显式 `revoked_at_ms`，与“尚未激活”状态物理区分；相同幂等键返回原撤销结果，不同键不能重复改写。Service Use 面还会使用 Secret 自己的 Workload Identity 向 Control 复核当前 Tenant/User/Runtime/Workspace 绑定，再以原始 `application/octet-stream` 返回本次授权的值。SQLite、PostgreSQL、MySQL 和 TiDB 已通过同一数据库事务与隔离合同；可选 AWS Secrets Manager 托管创建 Backend 已完成代码级合同和故障注入测试，但客户预置完整 ARN 模式和真实 AWS 集成 Gate 仍未完成，因此当前版本仍不是可投入生产的完整 Secret 产品。
 
 ## 固定边界
 
@@ -37,7 +37,7 @@ Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-ow
 - Tenant 是绝对隔离边界，不存在跨 Tenant 共享 Secret；`OwnerTenant` 表示租户所有，不表示租户之间共享。
 - Runtime Principal 不能 List、Get、Create、Rotate、Revoke 或 Use Secret。
 - 只有 `praxis-llm-gateway` Service Principal 能使用模型 Credential。
-- Gateway 用密必须同时满足当前、Audience 为 `praxis-secret` 的短期 Service Principal，并精确匹配 Tenant、Secret、Owner、Secret Version、Route Key、Route Revision、Connection Key、Connection Revision、Purpose 和 Authorization Revision；任何新 Route/Connection Revision 都必须重新签发 Grant。
+- Gateway 用密必须同时满足当前、Audience 为 `praxis-secret` 的短期 Service Principal，并精确匹配 Tenant、User、Runtime、Workspace、Secret、Owner、Secret Version、Route Key、Route Revision、Connection Key、Connection Revision、Purpose 和 Authorization Revision；User-private Secret 还必须匹配 Owner User，Tenant-owned Secret 也只能在 Control 证明的同租户用户 Runtime/Workspace 中使用。任何新 Route/Connection Revision 都必须重新签发 Grant。
 - Human 只能签发固定 Gateway Application/Audience 的 Pending Grant，不能从浏览器自报 Service Authorization Revision；只有精确匹配的已验证 Gateway 首次使用才能原子激活并固定 Revision。
 - Human 只能撤销自己有权管理的 Secret 上的 Grant；Tenant Manager 不能借 Grant ID 撤销 User-private Secret Grant。撤销同时匹配 Tenant、Secret、Grant、Secret Version、Route/Connection 复合 Revision 和当前激活状态，成功状态、Audit 与幂等回执在一个事务提交。
 - Use Grant 最长有效期为 24 小时；Secret 轮换会递增 Version，因此旧 Grant 即使尚未到期也不能读取新版本。知道 `secret_id`、`grant_id` 或同属一个 Tenant 都不构成授权。
@@ -52,7 +52,7 @@ Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-ow
 
 - `internal/domain/secretvault`：Principal、Owner、Metadata、Use Grant、不可日志化 Secret Value。
 - `internal/handlers/secretvault`：`Create/List/Rotate/Revoke/IssueUseGrant/Use` 函数式用例和逐动作 Typed Capability，只依赖领域类型与窄端口，不建立通用 Service/Manager/Repository 对象图。
-- `internal/runtimebindings/secretvault`：可移植 SQL Metadata Binding、独立 `SecretValueStore`、Envelope Encryption、本地开发 KEK Adapter 和可选 AWS Secrets Manager Value Adapter。
+- `internal/runtimebindings/secretvault`：可移植 SQL Metadata Binding、Control Runtime/Workspace 授权客户端、独立 `SecretValueStore`、Envelope Encryption、本地开发 KEK Adapter 和可选 AWS Secrets Manager Value Adapter。
 - `internal/composition/awssecretsmanager`：固定官方 Endpoint、Web Identity Bootstrap、逐操作 AssumeRole/TagSession 和不超过 STS 2048 字节的最小 Session Policy。
 - `internal/composition/databasehost`：唯一连接池、Dialect/Profile 和 Checksum Migration Ledger。
 - `internal/composition/identityclient`：正式 Human Identity Remote Binding、权限目录对账与 Human Principal；它不参与 Service Use 数据面验签。
@@ -105,12 +105,14 @@ PRAXIS_SECRET_DEVELOPMENT=true go run .
 - `PRAXIS_SECRET_KEK_VERSION`：仅 Local 开发 Adapter
 - `PRAXIS_SECRET_FINGERPRINT_KEY_FILE`
 - `PRAXIS_SECRET_DEVELOPMENT`
+- `PRAXIS_CONTROL_SERVICE_ENDPOINT`：生产必须是 HTTPS；Secret 在用密前通过该端点向 Control 复核 Runtime/Workspace 归属
+- `PRAXIS_SECRET_DEVELOPMENT_CONTROL_HOST`：只允许开发模式显式声明本地 Docker Control 主机
 - `PRAXIS_SECRET_BIND_HOST`
 - `PRAXIS_SECRET_MANAGEMENT_ALLOWED_ORIGINS`：逗号分隔的精确 Console Origin；生产只允许 HTTPS，开发模式才允许 Loopback HTTP
 - `IDENTITY_ENDPOINT`
 - `IDENTITY_ISSUER`
 - `IDENTITY_AUDIENCE=praxis-secret`
-- `IDENTITY_SERVICE_ACCESS_TOKEN`：权限目录、Human Principal 和在线授权使用的服务凭据
+- `PRAXIS_SECRET_WORKLOAD_KEY_ID` / `PRAXIS_SECRET_WORKLOAD_PRIVATE_KEY_FILE`：只读 Workload Key，用于权限目录对账和向 Control 获取当前 Tenant 的短期精确 Service Token；禁止静态 Identity Access Token
 - `PRAXIS_IDENTITY_TRUST_BUNDLE_FILE`：Identity `/praxis/.well-known/jwks.json` 的只读绝对路径；文件由部署系统原子更新，必须是安全父目录中的非符号链接普通文件，不能 group/world 可写
 
 `IDENTITY_TENANT_ID` 必须为空：`praxis-secret` 使用全局 Application Binding，并从每次已验证 Principal 派生 Tenant。管理请求中的 Cookie 不构成身份且不会被转发给 Identity；写请求必须携带精确允许的 Origin，CORS 不开放 Credential。管理 Secret Value 使用 JSON `[]byte` 合同，即 Base64 字符串；解码后的字节会复制进不可日志化领域值并尽快清零。Service Use 请求不允许 Origin、Cookie、Forwarded、Tenant/User Header 或 Query，并要求 `Accept: application/octet-stream`。

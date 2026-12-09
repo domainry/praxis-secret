@@ -287,6 +287,7 @@ func (value PendingUseGrant) ValidAt(now time.Time) bool {
 func (value PendingUseGrant) Matches(scope UseScope) bool {
 	return value.ValidAt(scope.EvaluatedAt) && scope.Validate() == nil &&
 		value.GrantID == scope.GrantID && value.TenantID == scope.TenantID && value.SecretID == scope.SecretID &&
+		(value.Owner.Type == OwnerTenant || value.Owner.Type == OwnerUser && value.Owner.UserID == scope.UserID) &&
 		value.ApplicationKey == scope.ApplicationKey && value.Audience == scope.Audience && value.RouteKey == scope.RouteKey &&
 		value.RouteRevision == scope.RouteRevision &&
 		value.ConnectionKey == scope.ConnectionKey && value.ConnectionRevision == scope.ConnectionRevision && value.Purpose == scope.Purpose
@@ -332,6 +333,9 @@ func (value UseGrant) ValidAt(now time.Time) bool {
 type UseScope struct {
 	GrantID               string
 	TenantID              string
+	UserID                string
+	RuntimeID             string
+	WorkspaceID           string
 	SecretID              string
 	ApplicationKey        string
 	Audience              string
@@ -346,6 +350,8 @@ type UseScope struct {
 
 func (value UseScope) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
+		!identifierPattern.MatchString(value.UserID) || !identifierPattern.MatchString(value.RuntimeID) ||
+		!identifierPattern.MatchString(value.WorkspaceID) ||
 		!identifierPattern.MatchString(value.SecretID) || value.ApplicationKey != GatewayApplication ||
 		value.Audience != SecretAudience || !identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
 		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) || value.Purpose != NativeModelPurpose ||
@@ -358,6 +364,7 @@ func (value UseScope) Validate() error {
 func (value UseGrant) Matches(scope UseScope) bool {
 	return value.ValidAt(scope.EvaluatedAt) && scope.Validate() == nil &&
 		value.GrantID == scope.GrantID && value.TenantID == scope.TenantID && value.SecretID == scope.SecretID &&
+		(value.Owner.Type == OwnerTenant || value.Owner.Type == OwnerUser && value.Owner.UserID == scope.UserID) &&
 		value.ApplicationKey == scope.ApplicationKey && value.Audience == scope.Audience && value.RouteKey == scope.RouteKey &&
 		value.RouteRevision == scope.RouteRevision &&
 		value.ConnectionKey == scope.ConnectionKey && value.ConnectionRevision == scope.ConnectionRevision && value.Purpose == scope.Purpose &&

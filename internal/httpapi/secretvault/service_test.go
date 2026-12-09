@@ -39,6 +39,11 @@ func TestServiceUseVerifiesExactApplicationGrantAndReturnsOnlyRawSecret(t *testi
 	if len(application.auditor.events) != 0 {
 		t.Fatalf("successful use emitted rejection events: %#v", application.auditor.events)
 	}
+	if application.workspaces.calls != 1 || application.workspaces.scope != (handlers.RuntimeWorkspaceAuthorization{
+		TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+	}) {
+		t.Fatalf("workspace authorization calls=%d scope=%+v", application.workspaces.calls, application.workspaces.scope)
+	}
 }
 
 func TestServiceUseRejectsBrowserAndSelfDeclaredIdentityHeadersBeforeVerification(t *testing.T) {
@@ -109,7 +114,7 @@ func TestServiceUseRejectsWrongVerifiedPrincipalAndNeverReflectsToken(t *testing
 
 func TestServiceUseRequiresStrictBoundedJSON(t *testing.T) {
 	tests := map[string]string{
-		"unknown":  `{"grant_id":"grant-a","secret_id":"secret-a","route_key":"route-a","route_revision":"route-revision-a","connection_key":"connection-a","connection_revision":"connection-revision-a","purpose":"native_model_provider","tenant_id":"tenant-b"}`,
+		"unknown":  `{"user_id":"user-a","runtime_id":"runtime-a","workspace_id":"workspace-a","grant_id":"grant-a","secret_id":"secret-a","route_key":"route-a","route_revision":"route-revision-a","connection_key":"connection-a","connection_revision":"connection-revision-a","purpose":"native_model_provider","tenant_id":"tenant-b"}`,
 		"trailing": validUseBody() + `{}`,
 		"empty":    ``,
 	}
@@ -229,6 +234,15 @@ func TestServiceUseAuditsStableBusinessRejectionWithoutSensitiveInputs(t *testin
 	}
 }
 
+func TestServiceUseRejectsUnboundWorkspaceBeforeLoadingSecret(t *testing.T) {
+	application := newServiceTestApplication(t, &serviceVerifierStub{principal: validApplicationPrincipal()}, []byte("provider-token-value"))
+	application.workspaces.err = errors.New("control unavailable")
+	response := performServiceUse(application.handler, validUseBody(), func(*http.Request) {})
+	if response.Code != http.StatusForbidden || application.capabilities.calls != 0 || strings.Contains(response.Body.String(), "control unavailable") {
+		t.Fatalf("status=%d capability_calls=%d body=%q", response.Code, application.capabilities.calls, response.Body.String())
+	}
+}
+
 func TestServiceUseAuditFailureDoesNotChangeOrLeakDenial(t *testing.T) {
 	application := newServiceTestApplication(t, &serviceVerifierStub{principal: validApplicationPrincipal()}, []byte("provider-token-value"))
 	application.auditor.err = errors.New("short-service-token provider-token-value database-secret")
@@ -268,6 +282,7 @@ func newServiceTestHandler(t *testing.T, verifier *serviceVerifierStub, secret [
 type serviceTestApplication struct {
 	handler      http.Handler
 	capabilities *serviceUseCapabilitiesStub
+	workspaces   *serviceWorkspaceAuthorizerStub
 	auditor      *serviceSecurityAuditStub
 }
 
@@ -289,15 +304,16 @@ func newServiceTestApplication(t *testing.T, verifier *serviceVerifierStub, secr
 			Ciphertext: []byte("ciphertext"), Nonce: []byte("nonce"), EncryptedDataKey: []byte("encrypted-key"), KeyVersion: "key-a",
 		}}, Grant: grant,
 	}}
+	workspaces := &serviceWorkspaceAuthorizerStub{}
 	auditor := &serviceSecurityAuditStub{}
 	handler, err := NewService(ServiceDependencies{
-		Verifier: verifier, Capabilities: capabilities, Protector: serviceProtectorStub{secret: secret},
+		Verifier: verifier, Capabilities: capabilities, Workspaces: workspaces, Protector: serviceProtectorStub{secret: secret},
 		IDs: serviceIDGenerator{}, Clock: serviceClock{}, Auditor: auditor,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &serviceTestApplication{handler: handler, capabilities: capabilities, auditor: auditor}
+	return &serviceTestApplication{handler: handler, capabilities: capabilities, workspaces: workspaces, auditor: auditor}
 }
 
 func assertServiceSecurityEvent(
@@ -334,6 +350,7 @@ func performServiceUse(handler http.Handler, body string, configure func(*http.R
 
 func validUseBody() string {
 	value, _ := json.Marshal(useRequest{
+		UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
 		GrantID: "grant-a", SecretID: "secret-a", RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
 	})
 	return string(value)
@@ -371,9 +388,23 @@ func (stub *serviceVerifierStub) Verify(token, audience string, grant serviceide
 type serviceUseCapabilitiesStub struct {
 	record handlers.UseRecord
 	err    error
+	calls  int
+}
+
+type serviceWorkspaceAuthorizerStub struct {
+	scope handlers.RuntimeWorkspaceAuthorization
+	err   error
+	calls int
+}
+
+func (stub *serviceWorkspaceAuthorizerStub) Authorize(_ context.Context, scope handlers.RuntimeWorkspaceAuthorization) error {
+	stub.calls++
+	stub.scope = scope
+	return stub.err
 }
 
 func (stub *serviceUseCapabilitiesStub) LoadForUse(context.Context, domain.UseScope, domain.AuditEvent) (handlers.UseRecord, error) {
+	stub.calls++
 	if stub.err != nil {
 		return handlers.UseRecord{}, stub.err
 	}

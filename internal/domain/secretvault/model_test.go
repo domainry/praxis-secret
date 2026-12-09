@@ -73,7 +73,8 @@ func TestUseGrantRequiresExactGatewayRouteConnectionAndRevision(t *testing.T) {
 	}
 	scope := UseScope{
 		GrantID:  grant.GrantID,
-		TenantID: grant.TenantID, SecretID: grant.SecretID, ApplicationKey: grant.ApplicationKey, Audience: grant.Audience,
+		TenantID: grant.TenantID, UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+		SecretID: grant.SecretID, ApplicationKey: grant.ApplicationKey, Audience: grant.Audience,
 		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision, ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision, Purpose: grant.Purpose,
 		AuthorizationRevision: grant.AuthorizationRevision, EvaluatedAt: modelTestNow,
 	}
@@ -83,6 +84,9 @@ func TestUseGrantRequiresExactGatewayRouteConnectionAndRevision(t *testing.T) {
 	mutations := map[string]func(*UseScope){
 		"grant":               func(value *UseScope) { value.GrantID = "grant-b" },
 		"tenant":              func(value *UseScope) { value.TenantID = "tenant-b" },
+		"user":                func(value *UseScope) { value.UserID = "user-b" },
+		"runtime":             func(value *UseScope) { value.RuntimeID = "runtime-b" },
+		"workspace":           func(value *UseScope) { value.WorkspaceID = "workspace-b" },
 		"secret":              func(value *UseScope) { value.SecretID = "secret-b" },
 		"application":         func(value *UseScope) { value.ApplicationKey = "praxis-node" },
 		"audience":            func(value *UseScope) { value.Audience = "praxis-node" },
@@ -105,6 +109,31 @@ func TestUseGrantRequiresExactGatewayRouteConnectionAndRevision(t *testing.T) {
 	}
 }
 
+func TestTenantOwnedUseGrantAllowsOnlyControlVerifiedTenantUser(t *testing.T) {
+	grant := UseGrant{
+		GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a",
+		Owner: Owner{Type: OwnerTenant, TenantID: "tenant-a"}, SecretVersion: 1,
+		ApplicationKey: GatewayApplication, Audience: SecretAudience,
+		RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a",
+		Purpose: NativeModelPurpose, AuthorizationRevision: "revision-a", Active: true,
+		IssuedAt: modelTestNow.Add(-time.Minute), ExpiresAt: modelTestNow.Add(time.Hour),
+	}
+	scope := UseScope{
+		GrantID: grant.GrantID, TenantID: grant.TenantID, UserID: "user-b", RuntimeID: "runtime-b", WorkspaceID: "workspace-b",
+		SecretID: grant.SecretID, ApplicationKey: grant.ApplicationKey, Audience: grant.Audience,
+		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision, ConnectionKey: grant.ConnectionKey,
+		ConnectionRevision: grant.ConnectionRevision, Purpose: grant.Purpose,
+		AuthorizationRevision: grant.AuthorizationRevision, EvaluatedAt: modelTestNow,
+	}
+	if !grant.Matches(scope) {
+		t.Fatal("tenant-owned grant rejected an otherwise authorized tenant user")
+	}
+	scope.TenantID = "tenant-b"
+	if grant.Matches(scope) {
+		t.Fatal("tenant-owned grant crossed the tenant boundary")
+	}
+}
+
 func TestPendingUseGrantRequiresExactTenantScopeAndPinsGatewayRevision(t *testing.T) {
 	pending := PendingUseGrant{
 		GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a",
@@ -114,7 +143,8 @@ func TestPendingUseGrantRequiresExactTenantScopeAndPinsGatewayRevision(t *testin
 		IssuedAt: modelTestNow.Add(-time.Minute), ExpiresAt: modelTestNow.Add(time.Hour),
 	}
 	scope := UseScope{
-		GrantID: pending.GrantID, TenantID: pending.TenantID, SecretID: pending.SecretID,
+		GrantID: pending.GrantID, TenantID: pending.TenantID, UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+		SecretID:       pending.SecretID,
 		ApplicationKey: pending.ApplicationKey, Audience: pending.Audience,
 		RouteKey: pending.RouteKey, RouteRevision: pending.RouteRevision, ConnectionKey: pending.ConnectionKey, ConnectionRevision: pending.ConnectionRevision, Purpose: pending.Purpose,
 		AuthorizationRevision: "revision-a", EvaluatedAt: modelTestNow,
@@ -135,6 +165,9 @@ func TestPendingUseGrantRequiresExactTenantScopeAndPinsGatewayRevision(t *testin
 
 	for name, mutate := range map[string]func(*UseScope){
 		"tenant":              func(value *UseScope) { value.TenantID = "tenant-b" },
+		"user":                func(value *UseScope) { value.UserID = "user-b" },
+		"runtime":             func(value *UseScope) { value.RuntimeID = "runtime-b" },
+		"workspace":           func(value *UseScope) { value.WorkspaceID = "workspace-b" },
 		"secret":              func(value *UseScope) { value.SecretID = "secret-b" },
 		"application":         func(value *UseScope) { value.ApplicationKey = "praxis-node" },
 		"audience":            func(value *UseScope) { value.Audience = "praxis-node" },

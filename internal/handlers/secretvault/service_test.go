@@ -147,14 +147,27 @@ type fixedClock struct{}
 
 func (fixedClock) Now() time.Time { return testNow }
 
+type fakeWorkspaceAuthorizer struct {
+	scope RuntimeWorkspaceAuthorization
+	err   error
+	calls int
+}
+
+func (authorizer *fakeWorkspaceAuthorizer) Authorize(_ context.Context, scope RuntimeWorkspaceAuthorization) error {
+	authorizer.calls++
+	authorizer.scope = scope
+	return authorizer.err
+}
+
 type testApplication struct {
 	repository *fakeRepository
+	workspaces *fakeWorkspaceAuthorizer
 	protector  *fakeProtector
 	ids        *sequenceIDs
 }
 
 func newTestApplication(repository *fakeRepository, protector *fakeProtector) *testApplication {
-	return &testApplication{repository: repository, protector: protector, ids: &sequenceIDs{}}
+	return &testApplication{repository: repository, workspaces: &fakeWorkspaceAuthorizer{}, protector: protector, ids: &sequenceIDs{}}
 }
 
 func (application *testApplication) Create(ctx context.Context, command CreateCommand) (domain.Metadata, bool, error) {
@@ -175,7 +188,12 @@ func (application *testApplication) ListPage(
 }
 
 func (application *testApplication) Use(ctx context.Context, command UseCommand) (domain.SecretValue, error) {
-	return Use(ctx, application.repository, application.protector, application.ids, fixedClock{}, command)
+	if command.UserID == "" {
+		command.UserID = "user-a"
+		command.RuntimeID = "runtime-a"
+		command.WorkspaceID = "workspace-a"
+	}
+	return Use(ctx, application.repository, application.workspaces, application.protector, application.ids, fixedClock{}, command)
 }
 
 func (application *testApplication) Rotate(ctx context.Context, command RotateCommand) (domain.Metadata, bool, error) {
@@ -604,7 +622,9 @@ func TestUseAllowsOnlyGatewayWithExactGrantAndNeverRuntime(t *testing.T) {
 		Principal: gatewayPrincipal("tenant-a"), GrantID: "grant-a", SecretID: "secret-a", RouteKey: "route-a", RouteRevision: "route-revision-a",
 		ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
 	})
-	if err != nil || string(used.Bytes()) != "provider-token" || repository.useScope.TenantID != "tenant-a" {
+	if err != nil || string(used.Bytes()) != "provider-token" || repository.useScope.TenantID != "tenant-a" ||
+		repository.useScope.UserID != "user-a" || repository.useScope.RuntimeID != "runtime-a" ||
+		repository.useScope.WorkspaceID != "workspace-a" || service.workspaces.calls != 1 {
 		t.Fatalf("used=%v scope=%+v err=%v", used, repository.useScope, err)
 	}
 

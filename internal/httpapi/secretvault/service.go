@@ -36,6 +36,7 @@ type ServiceSecurityAuditor interface {
 type ServiceDependencies struct {
 	Verifier     ServicePrincipalVerifier
 	Capabilities handlers.UseCapabilities
+	Workspaces   handlers.RuntimeWorkspaceAuthorizer
 	Protector    handlers.ValueProtector
 	IDs          handlers.IDGenerator
 	Clock        handlers.Clock
@@ -45,6 +46,7 @@ type ServiceDependencies struct {
 type serviceHandler struct {
 	verifier     ServicePrincipalVerifier
 	capabilities handlers.UseCapabilities
+	workspaces   handlers.RuntimeWorkspaceAuthorizer
 	protector    handlers.ValueProtector
 	ids          handlers.IDGenerator
 	clock        handlers.Clock
@@ -53,12 +55,12 @@ type serviceHandler struct {
 }
 
 func NewService(dependencies ServiceDependencies) (http.Handler, error) {
-	if dependencies.Verifier == nil || dependencies.Capabilities == nil || dependencies.Protector == nil ||
+	if dependencies.Verifier == nil || dependencies.Capabilities == nil || dependencies.Workspaces == nil || dependencies.Protector == nil ||
 		dependencies.IDs == nil || dependencies.Clock == nil || dependencies.Auditor == nil {
 		return nil, errors.New("secret service dependencies are required")
 	}
 	handler := &serviceHandler{
-		verifier: dependencies.Verifier, capabilities: dependencies.Capabilities,
+		verifier: dependencies.Verifier, capabilities: dependencies.Capabilities, workspaces: dependencies.Workspaces,
 		protector: dependencies.Protector, ids: dependencies.IDs, clock: dependencies.Clock,
 		auditor: dependencies.Auditor,
 		mux:     http.NewServeMux(),
@@ -73,6 +75,9 @@ func (handler *serviceHandler) ServeHTTP(response http.ResponseWriter, request *
 }
 
 type useRequest struct {
+	UserID             string `json:"user_id"`
+	RuntimeID          string `json:"runtime_id"`
+	WorkspaceID        string `json:"workspace_id"`
 	GrantID            string `json:"grant_id"`
 	SecretID           string `json:"secret_id"`
 	RouteKey           string `json:"route_key"`
@@ -117,8 +122,9 @@ func (handler *serviceHandler) use(response http.ResponseWriter, request *http.R
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ServiceRejectRequestBody, &principal)
 		return
 	}
-	value, err := handlers.Use(request.Context(), handler.capabilities, handler.protector, handler.ids, handler.clock, handlers.UseCommand{
-		Principal: principal, GrantID: input.GrantID, SecretID: input.SecretID,
+	value, err := handlers.Use(request.Context(), handler.capabilities, handler.workspaces, handler.protector, handler.ids, handler.clock, handlers.UseCommand{
+		Principal: principal, UserID: input.UserID, RuntimeID: input.RuntimeID, WorkspaceID: input.WorkspaceID,
+		GrantID: input.GrantID, SecretID: input.SecretID,
 		RouteKey: input.RouteKey, RouteRevision: input.RouteRevision, ConnectionKey: input.ConnectionKey,
 		ConnectionRevision: input.ConnectionRevision, Purpose: input.Purpose,
 	})

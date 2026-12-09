@@ -95,7 +95,8 @@ func TestScopedQueryContractsBuildForEverySupportedDialect(t *testing.T) {
 			assertQueryShape(t, deactivate, test.placeholder, "tenant_id", "secret_id", "active", "revoked_at_ms")
 
 			scope := domain.UseScope{
-				GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a", ApplicationKey: domain.GatewayApplication,
+				GrantID: "grant-a", TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+				SecretID: "secret-a", ApplicationKey: domain.GatewayApplication,
 				Audience: domain.SecretAudience, RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
 				AuthorizationRevision: "revision-a", EvaluatedAt: now,
 			}
