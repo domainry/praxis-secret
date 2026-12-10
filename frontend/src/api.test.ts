@@ -17,7 +17,7 @@ test("secret response parser enforces owner route and exact low-sensitivity fiel
 
 test("grant response parser is secret-bound and rejects authorization material", () => {
   const grant = {
-    grant_id: "grant-a", secret_id: "secret-a", secret_version: 1, route_key: "route-a", route_revision: "route-revision-a",
+    grant_id: "grant-a", revision: 2, secret_id: "secret-a", secret_version: 1, route_key: "route-a", route_revision: "route-revision-a",
     connection_key: "connection-a", connection_revision: "connection-revision-a", purpose: "native_model_provider",
     status: "active", issued_at: "2026-12-09T01:00:00Z", expires_at: "2026-12-09T02:00:00Z",
   };
@@ -47,6 +47,22 @@ test("client uses source broker without tenant identity headers and encodes the 
   assert.equal("user_id" in body, false);
 });
 
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+test("versioned mutations use strong If-Match and keep the version out of JSON", async () => {
+  const requests: BrokerRequest[] = [];
+  const host: PraxisSecretHost = {
+    locale: "en-US", hasCapability: () => true,
+    async request(input) {
+      requests.push(input);
+      return jsonResponse({ ...secret, version: 2 }, 200, 2);
+    },
+  };
+  await new SecretClient(host, "own").rotate({ secretId: "secret-a", expectedVersion: 1, secretValue: "token-v2" });
+  const headers = new Headers(requests[0]?.init?.headers);
+  assert.equal(headers.get("If-Match"), `"1"`);
+  const body = JSON.parse(String(requests[0]?.init?.body)) as Record<string, unknown>;
+  assert.equal("expected_version" in body, false);
+});
+
+function jsonResponse(value: unknown, status = 200, revision = 1): Response {
+  return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json", ETag: `"${revision}"` } });
 }

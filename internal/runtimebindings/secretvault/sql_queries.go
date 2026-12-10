@@ -77,6 +77,7 @@ func buildRevokeQuery(renderer query.Renderer, metadata domain.Metadata, expecte
 func buildDeactivateGrantsQuery(renderer query.Renderer, metadata domain.Metadata) (string, []any, error) {
 	return query.NewUpdateBuilder(renderer, useGrantTable).
 		Set("active", false).
+		SetExpression("revision", query.Add(query.Column("revision"), query.Value(1))).
 		Set("revoked_at_ms", metadata.UpdatedAt.UnixMilli()).
 		Set("updated_at_ms", metadata.UpdatedAt.UnixMilli()).
 		Where(query.And(
@@ -116,7 +117,7 @@ func buildUseGrantQuery(renderer query.Renderer, scope domain.UseScope) *query.S
 func buildPendingUseGrantQuery(renderer query.Renderer, scope domain.UseScope) *query.SelectBuilder {
 	return query.NewSelectBuilder(renderer, useGrantTable).
 		Columns(
-			"grant_id", "tenant_id", "secret_id", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
+			"grant_id", "tenant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "issued_at_ms", "expires_at_ms",
 		).
 		Where(query.And(
@@ -142,6 +143,7 @@ func buildActivateUseGrantQuery(renderer query.Renderer, scope domain.UseScope) 
 	return query.NewUpdateBuilder(renderer, useGrantTable).
 		Set("authorization_revision", scope.AuthorizationRevision).
 		Set("active", true).
+		SetExpression("revision", query.Add(query.Column("revision"), query.Value(1))).
 		Set("updated_at_ms", scope.EvaluatedAt.UTC().UnixMilli()).
 		Where(query.And(
 			query.Equal("tenant_id", scope.TenantID),
@@ -157,6 +159,7 @@ func buildActivateUseGrantQuery(renderer query.Renderer, scope domain.UseScope) 
 			query.Equal("authorization_revision", ""),
 			query.Equal("active", false),
 			query.Equal("revoked_at_ms", int64(0)),
+			query.Equal("revision", int64(1)),
 			query.GreaterThan("expires_at_ms", scope.EvaluatedAt.UTC().UnixMilli()),
 		)).
 		Build()
@@ -165,7 +168,7 @@ func buildActivateUseGrantQuery(renderer query.Renderer, scope domain.UseScope) 
 func buildManagedUseGrantQuery(renderer query.Renderer, tenantID, secretID, grantID string) *query.SelectBuilder {
 	return query.NewSelectBuilder(renderer, useGrantTable).
 		Columns(
-			"grant_id", "tenant_id", "secret_id", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
+			"grant_id", "tenant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose",
 			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms",
 		).
@@ -196,7 +199,7 @@ func buildListUseGrantsQuery(renderer query.Renderer, scope handlers.UseGrantLis
 	}
 	return query.NewSelectBuilder(renderer, useGrantTable).
 		Columns(
-			"grant_id", "tenant_id", "secret_id", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
+			"grant_id", "tenant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose",
 			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms",
 		).
@@ -213,12 +216,14 @@ func buildRevokeUseGrantQuery(
 ) (string, []any, error) {
 	return query.NewUpdateBuilder(renderer, useGrantTable).
 		Set("active", false).
+		Set("revision", revocation.Revision).
 		Set("revoked_at_ms", revocation.RevokedAt.UTC().UnixMilli()).
 		Set("updated_at_ms", revocation.RevokedAt.UTC().UnixMilli()).
 		Where(query.And(
 			query.Equal("tenant_id", grant.TenantID),
 			query.Equal("secret_id", grant.SecretID),
 			query.Equal("grant_id", grant.GrantID),
+			query.Equal("revision", revocation.Revision-1),
 			query.Equal("secret_version", grant.SecretVersion),
 			query.Equal("application_key", grant.ApplicationKey),
 			query.Equal("audience", grant.Audience),

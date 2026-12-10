@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-secret",
   "owner_service": "praxis-secret",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-secret/0.1.0/praxis-secret-module.v0.1.0.js",
-  "content_digest_sha256": "8c60b37ef7986ff2dd0d12ba724169c0d835ab890b32f7be9927e6588570d095",
-  "integrity": "sha256-jGCzfveYb/LdDRK6ckFpwNg1q4kLMve+mSfmWIVw0JU=",
+  "frontend_entry": "/praxis/modules/praxis-secret/0.2.0/praxis-secret-module.v0.2.0.js",
+  "content_digest_sha256": "86a2564e28385960994bc3e086ffd532fba30fcb3d7ff7f86d46cf84f4775297",
+  "integrity": "sha256-hqJWTig4WWCZS8Pghv/VMvujD8s9f/f4bUbPhPR3Upc=",
   "routes": [
     {
       "path": "/secrets/mine",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -390,7 +391,7 @@ func Rotate(
 	if err != nil {
 		return domain.Metadata{}, false, err
 	}
-	if command.ExpectedVersion != metadata.Version || metadata.Status != domain.StatusActive || command.Value.Validate() != nil ||
+	if command.ExpectedVersion < 1 || command.ExpectedVersion == math.MaxInt64 || command.Value.Validate() != nil ||
 		!validIdempotencyKey(command.IdempotencyKey) {
 		return domain.Metadata{}, false, domain.ErrConflict
 	}
@@ -399,7 +400,8 @@ func Rotate(
 		return domain.Metadata{}, false, err
 	}
 	now := clock.Now().UTC()
-	metadata.Version++
+	metadata.Status = domain.StatusActive
+	metadata.Version = command.ExpectedVersion + 1
 	metadata.UpdatedAt = now
 	metadata.LastRotatedAt = now
 	binding := ProtectionBinding{TenantID: metadata.TenantID, SecretID: metadata.SecretID, Version: metadata.Version}
@@ -454,7 +456,7 @@ func Revoke(
 		return domain.Metadata{}, false, err
 	}
 	reason := strings.TrimSpace(command.Reason)
-	if command.ExpectedVersion != metadata.Version || metadata.Status != domain.StatusActive || reason == "" || len(reason) > 256 ||
+	if command.ExpectedVersion < 1 || command.ExpectedVersion == math.MaxInt64 || reason == "" || len(reason) > 256 ||
 		!validIdempotencyKey(command.IdempotencyKey) {
 		return domain.Metadata{}, false, domain.ErrConflict
 	}
@@ -464,7 +466,7 @@ func Revoke(
 	}
 	now := clock.Now().UTC()
 	metadata.Status = domain.StatusRevoked
-	metadata.Version++
+	metadata.Version = command.ExpectedVersion + 1
 	metadata.UpdatedAt = now
 	fingerprint, err := fingerprinter.Fingerprint(
 		"secret.revoke", []byte(metadata.TenantID), []byte(metadata.SecretID),
@@ -543,7 +545,7 @@ func IssueUseGrant(
 		return domain.PendingUseGrant{}, false, domain.ErrInvalid
 	}
 	grant := domain.PendingUseGrant{
-		GrantID: grantID, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
+		GrantID: grantID, Revision: 1, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
 		SecretVersion: metadata.Version, ApplicationKey: applicationKey, Audience: domain.SecretAudience,
 		RouteKey: strings.TrimSpace(command.RouteKey), RouteRevision: strings.TrimSpace(command.RouteRevision),
 		ConnectionKey:      strings.TrimSpace(command.ConnectionKey),
@@ -572,11 +574,12 @@ func IssueUseGrant(
 }
 
 type RevokeUseGrantCommand struct {
-	Principal      domain.Principal
-	SecretID       string
-	GrantID        string
-	Reason         string
-	IdempotencyKey string
+	Principal        domain.Principal
+	SecretID         string
+	GrantID          string
+	ExpectedRevision int64
+	Reason           string
+	IdempotencyKey   string
 }
 
 func RevokeUseGrant(
@@ -592,7 +595,9 @@ func RevokeUseGrant(
 	}
 	now := clock.Now().UTC()
 	reason := strings.TrimSpace(command.Reason)
-	if !command.Principal.ValidAt(now) || reason == "" || len(reason) > 256 || !validIdempotencyKey(command.IdempotencyKey) {
+	if !command.Principal.ValidAt(now) || command.ExpectedRevision < 1 || command.ExpectedRevision == math.MaxInt64 ||
+		reason == "" || len(reason) > 256 ||
+		!validIdempotencyKey(command.IdempotencyKey) {
 		return domain.UseGrantRevocation{}, false, domain.ErrForbidden
 	}
 	metadata, err := managedMetadata(ctx, capabilities, command.Principal, command.SecretID)
@@ -606,7 +611,11 @@ func RevokeUseGrant(
 	if !grant.OwnedBy(metadata) {
 		return domain.UseGrantRevocation{}, false, domain.ErrForbidden
 	}
-	revocation, err := grant.Revocation(now)
+	if grant.Revision != command.ExpectedRevision &&
+		(grant.RevokedAt.IsZero() || grant.Revision != command.ExpectedRevision+1) {
+		return domain.UseGrantRevocation{}, false, domain.ErrConflict
+	}
+	revocation, err := grant.Revocation(now, command.ExpectedRevision)
 	if err != nil {
 		return domain.UseGrantRevocation{}, false, err
 	}
@@ -616,6 +625,7 @@ func RevokeUseGrant(
 	}
 	fingerprint, err := fingerprinter.Fingerprint(
 		"secret.grant.revoke", []byte(grant.TenantID), []byte(grant.SecretID), []byte(grant.GrantID),
+		[]byte(strconv.FormatInt(command.ExpectedRevision, 10)),
 		[]byte(command.Principal.SubjectID), []byte(command.Principal.AuthorizationRevision),
 		[]byte(grant.RouteKey), []byte(grant.RouteRevision), []byte(grant.ConnectionKey), []byte(grant.ConnectionRevision),
 		[]byte(grant.Purpose), []byte(reason),

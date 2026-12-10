@@ -307,7 +307,11 @@ func writeManagementError(response http.ResponseWriter, status int, code string)
 	writeManagementJSON(response, status, map[string]string{"error": code})
 }
 
-func writeManagementJSON(response http.ResponseWriter, status int, value any) {
+func writeManagementJSON(response http.ResponseWriter, status int, value any, revision ...int64) {
+	if len(revision) == 1 && revision[0] > 0 {
+		response.Header().Set("ETag", revisionETag(revision[0]))
+		response.Header().Set("Access-Control-Expose-Headers", "ETag, Idempotency-Replayed")
+	}
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
 	_ = json.NewEncoder(response).Encode(value)

@@ -31,7 +31,7 @@
    - 不采用：AWS 允许通用 Key/Value 或 Plaintext Reveal；Praxis 当前 API 只接受一个不透明字节 Value，且保存后不提供 Reveal。
 2. [AWS Secrets Manager：立即轮换](https://docs.aws.amazon.com/secretsmanager/latest/userguide/rotate-secrets_now.html)，访问日期 2026-12-09。
    - 借鉴：从 Secret 详情进入轮换，并在独立 Dialog 中明确确认。
-   - 不采用：Praxis 不伪造自动轮换配置；当前只实现人工提交新 Value，并使用 `expected_version` 防并发覆盖。
+   - 不采用：Praxis 不伪造自动轮换配置；当前只实现人工提交新 Value，并使用强 `If-Match` 防并发覆盖。
 3. [AWS Secrets Manager：删除与恢复窗口](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html)，访问日期 2026-12-09。
    - 借鉴：破坏性操作必须难以误触，并明确后果和恢复语义。
    - 不采用：Praxis 后端当前语义是立即吊销、不可恢复，因此 UI 必须写“吊销”而不是“删除”，并要求业务原因与二次确认，不能虚构恢复窗口。
@@ -71,9 +71,9 @@ Grant 在 Drawer 的独立 Tab 中显示。服务端必须提供当前 Secret �
 
 ### 轮换
 
-`详情 Drawer → 轮换 → Dialog → 新 Value + 当前 Version 摘要 → 提交 expected_version → 成功后清空并刷新`
+`详情 Drawer → 轮换 → Dialog → 新 Value + 当前 Version 摘要 → 提交 If-Match → 成功后清空并刷新`
 
-- 409 表示版本冲突：保留输入但提示重新加载；用户明确重试前不得静默替换 `expected_version`。
+- 409 表示版本冲突：保留输入但提示重新加载；用户明确重试前不得静默替换 `If-Match`。
 
 ### 吊销 Secret
 

@@ -99,6 +99,7 @@ func (repository *SQLRepository) baselineStatements() ([]string, error) {
 			schema.Column("tenant_id", schema.TextKey(191)).NotNull(),
 			schema.Column("grant_id", schema.TextKey(191)).NotNull(),
 			schema.Column("secret_id", schema.TextKey(191)).NotNull(),
+			schema.Column("revision", schema.BigInt()).NotNull(),
 			schema.Column("owner_type", schema.TextKey(32)).NotNull(),
 			schema.Column("owner_tenant_id", schema.TextKey(191)).NotNull(),
 			schema.Column("owner_user_id", schema.TextKey(191)).NotNull(),

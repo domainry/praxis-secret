@@ -79,11 +79,16 @@ func managementPolicy(
 			CORS:                   protocol.ManagementCORSPolicy{Mode: protocol.ManagementCORSExactOrigins, RequireOrigin: write},
 			CSRF:                   protocol.ManagementCSRFNotApplicableBearerOnly,
 			AllowedQueryParameters: allowedQueries, Body: body, Idempotency: idempotency,
-			RateLimit: protocol.ManagementRateLimitPolicy{MaximumRequests: uint64(rateLimit), WindowSeconds: 60},
-			Audit:     protocol.ManagementAuditPolicy{SuccessEvent: id + ".succeeded", RejectionEvent: "secret.management.rejected"},
+			ExpectedVersionRequired: expectedVersionRequired(id),
+			RateLimit:               protocol.ManagementRateLimitPolicy{MaximumRequests: uint64(rateLimit), WindowSeconds: 60},
+			Audit:                   protocol.ManagementAuditPolicy{SuccessEvent: id + ".succeeded", RejectionEvent: "secret.management.rejected"},
 		},
 		Capability: capability, OwnerType: ownerType, RateLimitScope: domain.ManagementRateLimitScopeTenantUserEndpoint,
 	}
+}
+
+func expectedVersionRequired(id string) bool {
+	return strings.HasSuffix(id, ".rotate") || strings.HasSuffix(id, ".revoke") || strings.HasSuffix(id, ".grant_revoke")
 }
 
 func managementFields(id string, bodyLimit uint64) []protocol.ManagementFieldPolicy {

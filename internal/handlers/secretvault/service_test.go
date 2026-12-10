@@ -417,7 +417,7 @@ func TestListUseGrantsIsOwnerScopedBoundedAndRejectsAdapterEscape(t *testing.T) 
 	metadata := testMetadata("tenant-a", "user-a", "secret-a")
 	grant := func(id string, issuedAt time.Time) domain.ManagedUseGrant {
 		return domain.ManagedUseGrant{
-			GrantID: id, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
+			GrantID: id, Revision: 1, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
 			SecretVersion: metadata.Version, ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
 			RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a",
 			ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
@@ -554,7 +554,7 @@ func TestIssueUseGrantRejectsCrossOwnerAndInvalidScopeBeforePersistence(t *testi
 func TestRevokeUseGrantRequiresCurrentOwnerAndWritesExactAudit(t *testing.T) {
 	metadata := testMetadata("tenant-a", "user-a", "secret-a")
 	grant := domain.ManagedUseGrant{
-		GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a", Owner: metadata.Owner, SecretVersion: metadata.Version,
+		GrantID: "grant-a", Revision: 1, TenantID: "tenant-a", SecretID: "secret-a", Owner: metadata.Owner, SecretVersion: metadata.Version,
 		ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
 		RouteKey: "route-a", RouteRevision: "route-revision-a",
 		ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
@@ -564,7 +564,7 @@ func TestRevokeUseGrantRequiresCurrentOwnerAndWritesExactAudit(t *testing.T) {
 	application := newTestApplication(repository, &fakeProtector{})
 	revocation, replayed, err := application.RevokeUseGrant(t.Context(), RevokeUseGrantCommand{
 		Principal: humanPrincipal("tenant-a", "user-a", domain.CapabilityManageOwn), SecretID: "secret-a", GrantID: "grant-a",
-		Reason: "route retired", IdempotencyKey: "request-grant-revoke",
+		ExpectedRevision: 1, Reason: "route retired", IdempotencyKey: "request-grant-revoke",
 	})
 	if err != nil || replayed || repository.revokeGrantCalls != 1 || revocation.Validate() != nil || !revocation.RevokedAt.Equal(testNow) {
 		t.Fatalf("revocation=%+v replayed=%t calls=%d err=%v", revocation, replayed, repository.revokeGrantCalls, err)
@@ -593,7 +593,7 @@ func TestRevokeUseGrantRequiresCurrentOwnerAndWritesExactAudit(t *testing.T) {
 			candidateRepository := &fakeRepository{metadata: metadata, managedGrant: grant}
 			command := RevokeUseGrantCommand{
 				Principal: humanPrincipal("tenant-a", "user-a", domain.CapabilityManageOwn), SecretID: "secret-a", GrantID: "grant-a",
-				Reason: "route retired", IdempotencyKey: "request-grant-revoke",
+				ExpectedRevision: 1, Reason: "route retired", IdempotencyKey: "request-grant-revoke",
 			}
 			configure(candidateRepository, &command)
 			candidate := newTestApplication(candidateRepository, &fakeProtector{})

@@ -27,6 +27,10 @@ func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
 		t.Fatalf("policies=%#v", policies)
 	}
 	seen := map[string]bool{}
+	expectedVersionPolicies := map[string]bool{
+		"user_secret.rotate": true, "user_secret.revoke": true, "user_secret.grant_revoke": true,
+		"tenant_secret.rotate": true, "tenant_secret.revoke": true, "tenant_secret.grant_revoke": true,
+	}
 	for _, policy := range policies {
 		seen[policy.ID] = true
 		if policy.OwnerType == domain.OwnerUser && policy.Capability != domain.CapabilityManageOwn ||
@@ -36,6 +40,9 @@ func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
 		}
 		if policy.Kind != protocol.ManagementEndpointRead && !policy.CORS.RequireOrigin {
 			t.Fatalf("mutation policy does not require Origin: %#v", policy)
+		}
+		if policy.ExpectedVersionRequired != expectedVersionPolicies[policy.ID] {
+			t.Fatalf("policy %q expected_version_required=%t", policy.ID, policy.ExpectedVersionRequired)
 		}
 		if strings.HasSuffix(policy.ID, ".create") {
 			foundSecret := false
@@ -86,27 +93,33 @@ func TestManagementLifecycleKeepsUserAndTenantOwnerCapabilitiesSeparate(t *testi
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create status=%d body=%q", created.Code, created.Body.String())
 	}
+	if created.Header().Get("ETag") != `"1"` || created.Header().Get("Access-Control-Expose-Headers") != "ETag, Idempotency-Replayed" {
+		t.Fatalf("create headers=%v", created.Header())
+	}
 	secretID := application.capabilities.metadata.SecretID
-	rotateBody, _ := json.Marshal(rotateRequest{ExpectedVersion: 1, SecretValue: []byte("second-secret")})
-	rotated := performManagementMutation(
+	rotateBody, _ := json.Marshal(rotateRequest{SecretValue: []byte("second-secret")})
+	rotated := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/user-secrets/"+secretID+"/rotate", "rotate-request", string(rotateBody),
+		1,
 	)
-	if rotated.Code != http.StatusOK || application.capabilities.metadata.Version != 2 || strings.Contains(rotated.Body.String(), "second-secret") {
+	if rotated.Code != http.StatusOK || rotated.Header().Get("ETag") != `"2"` || application.capabilities.metadata.Version != 2 || strings.Contains(rotated.Body.String(), "second-secret") {
 		t.Fatalf("rotate status=%d metadata=%#v body=%q", rotated.Code, application.capabilities.metadata, rotated.Body.String())
 	}
 
-	tenantAttempt := performManagementMutation(
+	tenantAttempt := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/tenant-secrets/"+secretID+"/rotate", "tenant-rotate-request", string(rotateBody),
+		1,
 	)
 	if tenantAttempt.Code != http.StatusForbidden || application.capabilities.metadata.Version != 2 {
 		t.Fatalf("tenant attempt status=%d metadata=%#v body=%q", tenantAttempt.Code, application.capabilities.metadata, tenantAttempt.Body.String())
 	}
 
-	revokeBody, _ := json.Marshal(revokeRequest{ExpectedVersion: 2, Reason: "Credential retired"})
-	revoked := performManagementMutation(
+	revokeBody, _ := json.Marshal(revokeRequest{Reason: "Credential retired"})
+	revoked := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/user-secrets/"+secretID+"/revoke", "revoke-request", string(revokeBody),
+		2,
 	)
-	if revoked.Code != http.StatusOK || application.capabilities.metadata.Status != domain.StatusRevoked || application.capabilities.metadata.Version != 3 {
+	if revoked.Code != http.StatusOK || revoked.Header().Get("ETag") != `"3"` || application.capabilities.metadata.Status != domain.StatusRevoked || application.capabilities.metadata.Version != 3 {
 		t.Fatalf("revoke status=%d metadata=%#v body=%q", revoked.Code, application.capabilities.metadata, revoked.Body.String())
 	}
 
@@ -133,7 +146,7 @@ func TestManagementIssuesOnlyPendingTenantScopedUseGrant(t *testing.T) {
 	issued := performManagementMutation(
 		application.handler, ManagementBasePath+"/user-secrets/"+secretID+"/use-grants", "grant-request", string(body),
 	)
-	if issued.Code != http.StatusCreated || application.capabilities.grantCalls != 1 ||
+	if issued.Code != http.StatusCreated || issued.Header().Get("ETag") != `"1"` || application.capabilities.grantCalls != 1 ||
 		application.capabilities.grant.TenantID != "tenant-a" ||
 		application.capabilities.grant.Owner.Type != domain.OwnerUser ||
 		!strings.Contains(issued.Body.String(), `"status":"pending_activation"`) {
@@ -219,11 +232,11 @@ func TestManagementRevokesOnlyOwnedUseGrantAndReturnsNoScopeOrCredential(t *test
 		t.Fatalf("issue status=%d body=%q", issued.Code, issued.Body.String())
 	}
 	grantID := application.capabilities.grant.GrantID
-	revoked := performManagementMutation(
+	revoked := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/user-secrets/"+secretID+"/use-grants/"+grantID+"/revoke",
-		"grant-revoke-request", `{"reason":"route retired"}`,
+		"grant-revoke-request", `{"reason":"route retired"}`, 1,
 	)
-	if revoked.Code != http.StatusOK || application.capabilities.revokeGrantCalls != 1 ||
+	if revoked.Code != http.StatusOK || revoked.Header().Get("ETag") != `"2"` || application.capabilities.revokeGrantCalls != 1 ||
 		application.capabilities.revocation.GrantID != grantID ||
 		!strings.Contains(revoked.Body.String(), `"status":"revoked"`) {
 		t.Fatalf("status=%d revocation=%+v body=%q", revoked.Code, application.capabilities.revocation, revoked.Body.String())
@@ -235,16 +248,16 @@ func TestManagementRevokesOnlyOwnedUseGrantAndReturnsNoScopeOrCredential(t *test
 			t.Fatalf("revocation response contains %q: %s", forbidden, revoked.Body.String())
 		}
 	}
-	wrongOwnerPath := performManagementMutation(
+	wrongOwnerPath := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/tenant-secrets/"+secretID+"/use-grants/"+grantID+"/revoke",
-		"wrong-owner-revoke", `{"reason":"not allowed"}`,
+		"wrong-owner-revoke", `{"reason":"not allowed"}`, 1,
 	)
 	if wrongOwnerPath.Code != http.StatusForbidden || application.capabilities.revokeGrantCalls != 1 {
 		t.Fatalf("wrong owner status=%d calls=%d body=%q", wrongOwnerPath.Code, application.capabilities.revokeGrantCalls, wrongOwnerPath.Body.String())
 	}
-	markup := performManagementMutation(
+	markup := performManagementVersionedMutation(
 		application.handler, ManagementBasePath+"/user-secrets/"+secretID+"/use-grants/"+grantID+"/revoke",
-		"markup-revoke", `{"reason":"<script>alert(1)</script>"}`,
+		"markup-revoke", `{"reason":"<script>alert(1)</script>"}`, 1,
 	)
 	if markup.Code != http.StatusBadRequest || application.capabilities.revokeGrantCalls != 1 {
 		t.Fatalf("markup status=%d calls=%d body=%q", markup.Code, application.capabilities.revokeGrantCalls, markup.Body.String())
@@ -476,6 +489,16 @@ func TestManagementCORSPreflightRequiresExactRouteAndHeaders(t *testing.T) {
 		response.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Fatalf("status=%d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
 	}
+	request = httptest.NewRequest(http.MethodOptions, ManagementBasePath+"/user-secrets/secret-a/rotate", nil)
+	request.Header.Set("Origin", managementTestOrigin)
+	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	request.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key, If-Match")
+	response = httptest.NewRecorder()
+	application.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent ||
+		response.Header().Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, Idempotency-Key, If-Match" {
+		t.Fatalf("versioned status=%d headers=%v body=%q", response.Code, response.Header(), response.Body.String())
+	}
 	request = httptest.NewRequest(http.MethodOptions, ManagementBasePath+"/unknown", nil)
 	request.Header.Set("Origin", managementTestOrigin)
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
@@ -484,6 +507,37 @@ func TestManagementCORSPreflightRequiresExactRouteAndHeaders(t *testing.T) {
 	application.handler.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden || response.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("status=%d headers=%v", response.Code, response.Header())
+	}
+}
+
+func TestManagementStrongETagParsingRejectsAmbiguousVersions(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		values []string
+		want   int64
+		valid  bool
+	}{
+		{name: "valid", values: []string{`"12"`}, want: 12, valid: true},
+		{name: "weak", values: []string{`W/"12"`}},
+		{name: "unquoted", values: []string{"12"}},
+		{name: "leading zero", values: []string{`"012"`}},
+		{name: "zero", values: []string{`"0"`}},
+		{name: "overflow on increment", values: []string{`"9223372036854775807"`}},
+		{name: "duplicate", values: []string{`"1"`, `"1"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/", nil)
+			for _, value := range test.values {
+				request.Header.Add("If-Match", value)
+			}
+			got, err := expectedRevision(request)
+			if test.valid && (err != nil || got != test.want) {
+				t.Fatalf("revision=%d error=%v", got, err)
+			}
+			if !test.valid && !errors.Is(err, domain.ErrInvalid) {
+				t.Fatalf("revision=%d error=%v", got, err)
+			}
+		})
 	}
 }
 
@@ -549,6 +603,14 @@ func performManagementCreate(handler http.Handler, path, key string, secret []by
 
 func performManagementMutation(handler http.Handler, path, key, body string) *httptest.ResponseRecorder {
 	request := newManagementRequest(path, key, body)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func performManagementVersionedMutation(handler http.Handler, path, key, body string, expectedRevision int64) *httptest.ResponseRecorder {
+	request := newManagementRequest(path, key, body)
+	request.Header.Set("If-Match", revisionETag(expectedRevision))
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -697,7 +759,7 @@ func (stub *managementCapabilitiesStub) IssueUseGrant(_ context.Context, grant d
 	stub.grantCalls++
 	stub.grant = grant
 	stub.managedGrant = domain.ManagedUseGrant{
-		GrantID: grant.GrantID, TenantID: grant.TenantID, SecretID: grant.SecretID, Owner: grant.Owner,
+		GrantID: grant.GrantID, Revision: grant.Revision, TenantID: grant.TenantID, SecretID: grant.SecretID, Owner: grant.Owner,
 		SecretVersion: grant.SecretVersion, ApplicationKey: grant.ApplicationKey, Audience: grant.Audience,
 		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision, ConnectionKey: grant.ConnectionKey,
 		ConnectionRevision: grant.ConnectionRevision, Purpose: grant.Purpose, IssuedAt: grant.IssuedAt, ExpiresAt: grant.ExpiresAt,
@@ -734,7 +796,7 @@ func (stub *managementCapabilitiesStub) ListUseGrants(_ context.Context, query h
 
 func managementGrant(metadata domain.Metadata, grantID string, issuedAt time.Time) domain.ManagedUseGrant {
 	return domain.ManagedUseGrant{
-		GrantID: grantID, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
+		GrantID: grantID, Revision: 1, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
 		SecretVersion: metadata.Version, ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
 		RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a",
 		ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
@@ -752,6 +814,7 @@ func (stub *managementCapabilitiesStub) RevokeUseGrant(
 	stub.revokeGrantCalls++
 	stub.revocation = revocation
 	stub.managedGrant.Active = false
+	stub.managedGrant.Revision = revocation.Revision
 	stub.managedGrant.RevokedAt = revocation.RevokedAt
 	return revocation, false, nil
 }

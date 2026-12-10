@@ -172,7 +172,7 @@ function RevokeSecretDialog({ target, client, t, onOpenChange, onComplete }: { t
 }
 
 function RevokeGrantDialog({ target, client, t, onOpenChange, onComplete }: { target?: UseGrant; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
-  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={t.text("revokeGrantDescription")} clientAction={(reason) => target ? client.revokeGrant({ secretId: target.secretId, grantId: target.grantId, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={t.text("revokeGrantDescription")} clientAction={(reason) => target ? client.revokeGrant({ secretId: target.secretId, grantId: target.grantId, expectedRevision: target.revision, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
 function ReasonDialog<T>({ open, title, description, clientAction, t, onOpenChange, onComplete }: { open: boolean; title: string; description: string; clientAction(reason: string): Promise<T>; t: Translator; onOpenChange(open: boolean): void; onComplete(value: T): void }) {

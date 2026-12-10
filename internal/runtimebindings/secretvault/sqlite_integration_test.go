@@ -246,6 +246,55 @@ func TestSQLiteSecretVaultScopesOwnersAndIdempotencyByTenant(t *testing.T) {
 	}
 }
 
+func TestSQLiteSecretMutationsFenceStaleWritersAndReplayOriginalResult(t *testing.T) {
+	service, _ := newSQLiteService(t)
+	principal := testHuman("tenant-a", "user-a", domain.CapabilityManageOwn)
+	created := createSecret(t, service, principal, "request-create", "token-v1")
+
+	rotate := func(key, value string) (domain.Metadata, bool, error) {
+		secret, err := domain.NewSecretValue([]byte(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer secret.Destroy()
+		return service.Rotate(t.Context(), handlers.RotateCommand{
+			Principal: principal, SecretID: created.SecretID, ExpectedVersion: 1,
+			Value: secret, IdempotencyKey: key,
+		})
+	}
+	rotated, replayed, err := rotate("request-rotate", "token-v2")
+	if err != nil || replayed || rotated.Version != 2 {
+		t.Fatalf("rotated=%+v replayed=%t err=%v", rotated, replayed, err)
+	}
+	replayedRotation, replayed, err := rotate("request-rotate", "token-v2")
+	if err != nil || !replayed || replayedRotation != rotated {
+		t.Fatalf("rotation replay=%+v replayed=%t err=%v", replayedRotation, replayed, err)
+	}
+	if _, _, err := rotate("request-rotate", "changed-token"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("changed rotation replay=%v", err)
+	}
+	if _, _, err := rotate("stale-rotate", "token-v3"); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale rotation=%v", err)
+	}
+
+	revoke := handlers.RevokeCommand{
+		Principal: principal, SecretID: created.SecretID, ExpectedVersion: 2,
+		Reason: "credential retired", IdempotencyKey: "request-revoke",
+	}
+	revoked, replayed, err := service.Revoke(t.Context(), revoke)
+	if err != nil || replayed || revoked.Status != domain.StatusRevoked || revoked.Version != 3 {
+		t.Fatalf("revoked=%+v replayed=%t err=%v", revoked, replayed, err)
+	}
+	replayedRevocation, replayed, err := service.Revoke(t.Context(), revoke)
+	if err != nil || !replayed || replayedRevocation != revoked {
+		t.Fatalf("revocation replay=%+v replayed=%t err=%v", replayedRevocation, replayed, err)
+	}
+	revoke.IdempotencyKey = "stale-revoke"
+	if _, _, err := service.Revoke(t.Context(), revoke); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale revocation=%v", err)
+	}
+}
+
 func TestSQLiteEncryptedValueStoreUsesOpaqueReferenceAndExactScope(t *testing.T) {
 	service, repository := newSQLiteService(t)
 	metadata := createSecret(t, service, testHuman("tenant-a", "user-a", domain.CapabilityManageOwn), "request-a", "provider-token")
@@ -614,12 +663,13 @@ func TestSQLitePendingGrantActivatesOnlyForExactGatewayScope(t *testing.T) {
 
 	var active bool
 	var authorizationRevision string
+	var grantRevision int64
 	if err := repository.database.QueryRowContext(
 		t.Context(),
-		`SELECT active, authorization_revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
+		`SELECT active, authorization_revision, revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
 		grant.TenantID, grant.GrantID,
-	).Scan(&active, &authorizationRevision); err != nil || active || authorizationRevision != "" {
-		t.Fatalf("pending row active=%t revision=%q err=%v", active, authorizationRevision, err)
+	).Scan(&active, &authorizationRevision, &grantRevision); err != nil || active || authorizationRevision != "" || grantRevision != 1 {
+		t.Fatalf("pending row active=%t authorization_revision=%q revision=%d err=%v", active, authorizationRevision, grantRevision, err)
 	}
 
 	baseUse := handlers.UseCommand{
@@ -651,10 +701,10 @@ func TestSQLitePendingGrantActivatesOnlyForExactGatewayScope(t *testing.T) {
 	}
 	if err := repository.database.QueryRowContext(
 		t.Context(),
-		`SELECT active, authorization_revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
+		`SELECT active, authorization_revision, revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
 		grant.TenantID, grant.GrantID,
-	).Scan(&active, &authorizationRevision); err != nil || active || authorizationRevision != "" {
-		t.Fatalf("rejected attempts changed pending row: active=%t revision=%q err=%v", active, authorizationRevision, err)
+	).Scan(&active, &authorizationRevision, &grantRevision); err != nil || active || authorizationRevision != "" || grantRevision != 1 {
+		t.Fatalf("rejected attempts changed pending row: active=%t authorization_revision=%q revision=%d err=%v", active, authorizationRevision, grantRevision, err)
 	}
 
 	type useResult struct {
@@ -682,10 +732,10 @@ func TestSQLitePendingGrantActivatesOnlyForExactGatewayScope(t *testing.T) {
 	}
 	if err := repository.database.QueryRowContext(
 		t.Context(),
-		`SELECT active, authorization_revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
+		`SELECT active, authorization_revision, revision FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
 		grant.TenantID, grant.GrantID,
-	).Scan(&active, &authorizationRevision); err != nil || !active || authorizationRevision != "revision-a" {
-		t.Fatalf("activated row active=%t revision=%q err=%v", active, authorizationRevision, err)
+	).Scan(&active, &authorizationRevision, &grantRevision); err != nil || !active || authorizationRevision != "revision-a" || grantRevision != 2 {
+		t.Fatalf("activated row active=%t authorization_revision=%q revision=%d err=%v", active, authorizationRevision, grantRevision, err)
 	}
 
 	value, err := service.Use(t.Context(), baseUse)
@@ -774,27 +824,32 @@ func TestSQLiteUseGrantRevocationIsAtomicIdempotentAndStopsUse(t *testing.T) {
 			}
 			if _, _, err := service.RevokeUseGrant(t.Context(), handlers.RevokeUseGrantCommand{
 				Principal: testHuman("tenant-a", "admin-a", domain.CapabilityManageTenant),
-				SecretID:  metadata.SecretID, GrantID: grant.GrantID, Reason: "not allowed", IdempotencyKey: "wrong-owner",
+				SecretID:  metadata.SecretID, GrantID: grant.GrantID, ExpectedRevision: 1,
+				Reason: "not allowed", IdempotencyKey: "wrong-owner",
 			}); !errors.Is(err, domain.ErrForbidden) {
 				t.Fatalf("tenant manager revoked user-private grant: %v", err)
 			}
 			service.clock.now = service.clock.now.Add(time.Second)
 			command := handlers.RevokeUseGrantCommand{
 				Principal: human, SecretID: metadata.SecretID, GrantID: grant.GrantID,
-				Reason: "route retired", IdempotencyKey: "request-grant-revoke",
+				ExpectedRevision: 1, Reason: "route retired", IdempotencyKey: "request-grant-revoke",
+			}
+			if activate {
+				command.ExpectedRevision = 2
 			}
 			revocation, replayed, err := service.RevokeUseGrant(t.Context(), command)
 			if err != nil || replayed || revocation.Validate() != nil || !revocation.RevokedAt.Equal(service.clock.now) {
 				t.Fatalf("revocation=%+v replayed=%t err=%v", revocation, replayed, err)
 			}
 			var active bool
+			var revision int64
 			var revokedAt int64
 			if err := repository.database.QueryRowContext(
 				t.Context(),
-				`SELECT active, revoked_at_ms FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
+				`SELECT active, revision, revoked_at_ms FROM praxis_secret_use_grants WHERE tenant_id = ? AND grant_id = ?`,
 				grant.TenantID, grant.GrantID,
-			).Scan(&active, &revokedAt); err != nil || active || revokedAt != revocation.RevokedAt.UnixMilli() {
-				t.Fatalf("active=%t revoked_at=%d err=%v", active, revokedAt, err)
+			).Scan(&active, &revision, &revokedAt); err != nil || active || revision != revocation.Revision || revokedAt != revocation.RevokedAt.UnixMilli() {
+				t.Fatalf("active=%t revision=%d revoked_at=%d err=%v", active, revision, revokedAt, err)
 			}
 			if _, err := service.Use(t.Context(), use); !errors.Is(err, domain.ErrForbidden) {
 				t.Fatalf("revoked grant remained usable: %v", err)

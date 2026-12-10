@@ -125,10 +125,10 @@ func TestScopedQueryContractsBuildForEverySupportedDialect(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertScopedQuery(t, activate, activateArguments, test.placeholder, []any{
-				"revision-a", true, now.UnixMilli(), "tenant-a", "grant-a", "secret-a", domain.GatewayApplication,
-				domain.SecretAudience, "route-a", "route-revision-a", "connection-a", "connection-revision-a", domain.NativeModelPurpose, "", false, int64(0), now.UnixMilli(),
+				"revision-a", true, int64(1), now.UnixMilli(), "tenant-a", "grant-a", "secret-a", domain.GatewayApplication,
+				domain.SecretAudience, "route-a", "route-revision-a", "connection-a", "connection-revision-a", domain.NativeModelPurpose, "", false, int64(0), int64(1), now.UnixMilli(),
 			}, "authorization_revision", "active", "updated_at_ms", "tenant_id", "grant_id", "secret_id", "application_key",
-				"audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "revoked_at_ms", "expires_at_ms")
+				"audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "revoked_at_ms", "revision", "expires_at_ms")
 
 			managed, managedArguments, err := buildManagedUseGrantQuery(renderer, "tenant-a", "secret-a", "grant-a").Build()
 			if err != nil {
@@ -152,23 +152,23 @@ func TestScopedQueryContractsBuildForEverySupportedDialect(t *testing.T) {
 			}, "tenant_id", "secret_id", "owner_type", "owner_tenant_id", "owner_user_id", "issued_at_ms", "grant_id")
 
 			managedGrant := domain.ManagedUseGrant{
-				GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a",
+				GrantID: "grant-a", Revision: 1, TenantID: "tenant-a", SecretID: "secret-a",
 				Owner: domain.Owner{Type: domain.OwnerUser, TenantID: "tenant-a", UserID: "user-a"}, SecretVersion: 2,
 				ApplicationKey: domain.GatewayApplication, Audience: domain.SecretAudience,
 				RouteKey: "route-a", RouteRevision: "route-revision-a",
 				ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: domain.NativeModelPurpose,
 				IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
 			}
-			revocation := domain.UseGrantRevocation{TenantID: "tenant-a", SecretID: "secret-a", GrantID: "grant-a", RevokedAt: now}
+			revocation := domain.UseGrantRevocation{TenantID: "tenant-a", SecretID: "secret-a", GrantID: "grant-a", Revision: 2, RevokedAt: now}
 			revokeGrant, revokeGrantArguments, err := buildRevokeUseGrantQuery(renderer, managedGrant, revocation)
 			if err != nil {
 				t.Fatal(err)
 			}
 			assertScopedQuery(t, revokeGrant, revokeGrantArguments, test.placeholder, []any{
-				false, now.UnixMilli(), now.UnixMilli(), "tenant-a", "secret-a", "grant-a", int64(2),
+				false, int64(2), now.UnixMilli(), now.UnixMilli(), "tenant-a", "secret-a", "grant-a", int64(1), int64(2),
 				domain.GatewayApplication, domain.SecretAudience, "route-a", "route-revision-a", "connection-a",
 				"connection-revision-a", domain.NativeModelPurpose, "", false, int64(0),
-			}, "active", "revoked_at_ms", "updated_at_ms", "tenant_id", "secret_id", "grant_id", "secret_version",
+			}, "active", "revision", "revoked_at_ms", "updated_at_ms", "tenant_id", "secret_id", "grant_id", "secret_version",
 				"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "authorization_revision")
 
 			active, activeArguments, err := buildActiveStoredMetadataQuery(renderer, "tenant-a", "secret-a").Build()

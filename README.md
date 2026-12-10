@@ -21,15 +21,15 @@
 
 同一 `31942` 端口还发布 Source Owner 前端：
 
-- `GET /praxis/modules/praxis-secret/0.1.0/module.json`
-- `GET /praxis/modules/praxis-secret/0.1.0/praxis-secret-module.v0.1.0.js`
+- `GET /praxis/modules/praxis-secret/0.2.0/module.json`
+- `GET /praxis/modules/praxis-secret/0.2.0/praxis-secret-module.v0.2.0.js`
 
 Console 只通过签名 Catalog 加载 `/secrets/mine` 和 `/secrets/tenant`。页面分别要求 `secret.own.manage` 与 `secret.tenant.manage`，没有跨 Tenant 选择器，也没有 Reveal/Copy Secret Value 功能；新增、轮换和 Grant 发放使用 Dialog，详情使用 Drawer，撤销使用确认对话框。前端只支持 `en-US`、`zh-CN`、`ja-JP` 三个源码 Locale 文件。
 - `POST /api/secret-service/v1/use`
 
 旧静态 Caller Token、`/v1/secret-leases`、Node Redeem 和 SDK 已删除。Human 管理面通过正式发布的 `github.com/domainry/domainry-identity-sdk v0.1.58` 全局 Application Binding 接入 Human Principal 和在线授权，并通过正式 `github.com/domainry/praxis-protocol/go/v9 v9.2.0` 的 `managementhttp` 包执行 Endpoint Policy、Exact-Origin/Preflight、Bearer-only 请求形状和严格 DTO 内容语义；不使用 `replace`、`go.work`、vendor、源码复制或本地 path 依赖。Service Use 数据面使用 `github.com/domainry/praxis-identity/serviceidentity` 本地验证 `praxis-service+jwt`：只信任安全文件边界加载的 Identity JWKS、固定 Audience `praxis-secret`、唯一 Grant `secret_value.use`、Workload-Key Assurance、最长五分钟 TTL 和精确的 Gateway Application。验签不再向 Identity 发送 Token，也不再持有 Application Service Verifier 静态凭据。
 
-Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-owned Secret，并可为精确 Route Key + Route Revision、Connection Key + Connection Revision、Purpose 和 TTL 签发 Pending Use Grant；Tenant/User 只能来自已验证 Principal。列表使用最大 200 条的 Keyset Pagination，按不可变的 `(created_at_ms DESC, secret_id ASC)` 稳定翻页，游标绑定 User-private/Tenant-owned 类型，不能使用 OFFSET 或静默截断。浏览器不能提交 Gateway Authorization Revision，首次通过当前 Service Token 验证的 `praxis-llm-gateway` Use 会在同一事务中把 Service Authorization Revision 固定到 Grant，后续不同 Revision 不能复用。Pending/Active Grant 都支持 Owner 管理面原子撤销，撤销使用显式 `revoked_at_ms`，与“尚未激活”状态物理区分；相同幂等键返回原撤销结果，不同键不能重复改写。Service Use 面还会使用 Secret 自己的 Workload Identity 向 Control 复核当前 Tenant/User/Runtime/Workspace 绑定，再以原始 `application/octet-stream` 返回本次授权的值。SQLite、PostgreSQL、MySQL 和 TiDB 已通过同一数据库事务与隔离合同；可选 AWS Secrets Manager 托管创建 Backend 已完成代码级合同和故障注入测试，但客户预置完整 ARN 模式和真实 AWS 集成 Gate 仍未完成，因此当前版本仍不是可投入生产的完整 Secret 产品。
+Human 管理面已经可创建、列表、轮换和吊销 User-private/Tenant-owned Secret，并可为精确 Route Key + Route Revision、Connection Key + Connection Revision、Purpose 和 TTL 签发 Pending Use Grant；Tenant/User 只能来自已验证 Principal。Secret 轮换/撤销和 Grant 撤销必须提交当前强 `If-Match`，成功响应返回强 `ETag`；Secret Version 与 Grant 独立 Revision 都在 Tenant-scoped SQL CAS 中单调推进，旧页面不能覆盖新状态。列表使用最大 200 条的 Keyset Pagination，按不可变的 `(created_at_ms DESC, secret_id ASC)` 稳定翻页，游标绑定 User-private/Tenant-owned 类型，不能使用 OFFSET 或静默截断。浏览器不能提交 Gateway Authorization Revision，首次通过当前 Service Token 验证的 `praxis-llm-gateway` Use 会在同一事务中把 Service Authorization Revision 固定到 Grant，后续不同 Revision 不能复用。Pending/Active Grant 都支持 Owner 管理面原子撤销，撤销使用显式 `revoked_at_ms`，与“尚未激活”状态物理区分；相同幂等键返回原撤销结果，不同键不能重复改写。Service Use 面还会使用 Secret 自己的 Workload Identity 向 Control 复核当前 Tenant/User/Runtime/Workspace 绑定，再以原始 `application/octet-stream` 返回本次授权的值。SQLite、PostgreSQL、MySQL 和 TiDB 已通过同一数据库事务与隔离合同；可选 AWS Secrets Manager 托管创建 Backend 已完成代码级合同和故障注入测试，但客户预置完整 ARN 模式和真实 AWS 集成 Gate 仍未完成，因此当前版本仍不是可投入生产的完整 Secret 产品。
 
 ## 固定边界
 

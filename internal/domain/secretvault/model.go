@@ -2,6 +2,7 @@ package secretvault
 
 import (
 	"errors"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -269,6 +270,7 @@ type UseGrant struct {
 
 type PendingUseGrant struct {
 	GrantID            string
+	Revision           int64
 	TenantID           string
 	SecretID           string
 	Owner              Owner
@@ -286,7 +288,7 @@ type PendingUseGrant struct {
 
 func (value PendingUseGrant) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
-		!identifierPattern.MatchString(value.SecretID) || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
+		!identifierPattern.MatchString(value.SecretID) || value.Revision < 1 || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
 		value.SecretVersion < 1 || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
 		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
 		!identifierPattern.MatchString(value.ConnectionKey) ||
@@ -407,6 +409,7 @@ func (value UseGrant) SameAuthorization(other UseGrant) bool {
 
 type ManagedUseGrant struct {
 	GrantID               string
+	Revision              int64
 	TenantID              string
 	SecretID              string
 	Owner                 Owner
@@ -427,7 +430,7 @@ type ManagedUseGrant struct {
 
 func (value ManagedUseGrant) Validate() error {
 	if !identifierPattern.MatchString(value.GrantID) || !identifierPattern.MatchString(value.TenantID) ||
-		!identifierPattern.MatchString(value.SecretID) || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
+		!identifierPattern.MatchString(value.SecretID) || value.Revision < 1 || value.Owner.Validate() != nil || value.Owner.TenantID != value.TenantID ||
 		value.SecretVersion < 1 || !ValidUseProfile(value.ApplicationKey, value.Audience, value.Purpose) ||
 		!identifierPattern.MatchString(value.RouteKey) || !identifierPattern.MatchString(value.RouteRevision) ||
 		!identifierPattern.MatchString(value.ConnectionKey) || !identifierPattern.MatchString(value.ConnectionRevision) ||
@@ -452,16 +455,18 @@ func (value ManagedUseGrant) OwnedBy(metadata Metadata) bool {
 		value.SecretID == metadata.SecretID && value.Owner == metadata.Owner && value.SecretVersion <= metadata.Version
 }
 
-func (value ManagedUseGrant) Revocation(now time.Time) (UseGrantRevocation, error) {
+func (value ManagedUseGrant) Revocation(now time.Time, expectedRevision int64) (UseGrantRevocation, error) {
 	revokedAt := now.UTC()
-	if value.Validate() != nil || revokedAt.IsZero() {
+	if value.Validate() != nil || revokedAt.IsZero() || expectedRevision < 1 || expectedRevision == math.MaxInt64 ||
+		value.Revision != expectedRevision && (value.RevokedAt.IsZero() || value.Revision != expectedRevision+1) {
 		return UseGrantRevocation{}, ErrInvalid
 	}
 	if !value.RevokedAt.IsZero() {
 		revokedAt = value.RevokedAt.UTC()
 	}
 	revocation := UseGrantRevocation{
-		TenantID: value.TenantID, SecretID: value.SecretID, GrantID: value.GrantID, RevokedAt: revokedAt,
+		TenantID: value.TenantID, SecretID: value.SecretID, GrantID: value.GrantID,
+		Revision: expectedRevision + 1, RevokedAt: revokedAt,
 	}
 	if revocation.Validate() != nil {
 		return UseGrantRevocation{}, ErrInvalid
@@ -473,12 +478,13 @@ type UseGrantRevocation struct {
 	TenantID  string
 	SecretID  string
 	GrantID   string
+	Revision  int64
 	RevokedAt time.Time
 }
 
 func (value UseGrantRevocation) Validate() error {
 	if !identifierPattern.MatchString(value.TenantID) || !identifierPattern.MatchString(value.SecretID) ||
-		!identifierPattern.MatchString(value.GrantID) || value.RevokedAt.IsZero() {
+		!identifierPattern.MatchString(value.GrantID) || value.Revision < 2 || value.RevokedAt.IsZero() {
 		return ErrInvalid
 	}
 	return nil

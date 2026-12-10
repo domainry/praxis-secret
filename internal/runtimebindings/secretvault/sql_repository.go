@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -358,12 +359,12 @@ func (repository *SQLRepository) IssueUseGrant(
 	}
 	statement, arguments, err := query.NewInsertBuilder(repository.renderer, useGrantTable).
 		Columns(
-			"tenant_id", "grant_id", "secret_id", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
+			"tenant_id", "grant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "authorization_revision", "active",
 			"revoked_at_ms", "issued_at_ms", "expires_at_ms", "created_at_ms", "updated_at_ms",
 		).
 		Values(
-			grant.TenantID, grant.GrantID, grant.SecretID, string(grant.Owner.Type), grant.Owner.TenantID, grant.Owner.UserID, grant.SecretVersion,
+			grant.TenantID, grant.GrantID, grant.SecretID, grant.Revision, string(grant.Owner.Type), grant.Owner.TenantID, grant.Owner.UserID, grant.SecretVersion,
 			grant.ApplicationKey, grant.Audience, grant.RouteKey, grant.RouteRevision, grant.ConnectionKey, grant.ConnectionRevision, grant.Purpose, "", false,
 			int64(0), grant.IssuedAt.UTC().UnixMilli(), grant.ExpiresAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(),
 		).
@@ -448,6 +449,8 @@ func (repository *SQLRepository) RevokeUseGrant(
 	mutation handlers.Mutation,
 ) (domain.UseGrantRevocation, bool, error) {
 	if grant.Validate() != nil || !revocation.Matches(grant) || strings.TrimSpace(reason) == "" ||
+		(grant.RevokedAt.IsZero() && grant.Revision == math.MaxInt64) ||
+		(revocation.Revision != grant.Revision+1 && (grant.RevokedAt.IsZero() || revocation.Revision != grant.Revision)) ||
 		mutation.Audit.Validate() != nil || mutation.Audit.Event != "secret.grant_changed" ||
 		mutation.Audit.TenantID != grant.TenantID || mutation.Audit.SecretID != grant.SecretID ||
 		mutation.Audit.SecretVersion != grant.SecretVersion || mutation.Audit.GrantID != grant.GrantID ||
@@ -546,7 +549,7 @@ func (repository *SQLRepository) activatePendingUseGrant(
 	var ownerType string
 	var issuedAt, expiresAt int64
 	err = transaction.QueryRowContext(ctx, statement, arguments...).Scan(
-		&pending.GrantID, &pending.TenantID, &pending.SecretID, &ownerType, &pending.Owner.TenantID, &pending.Owner.UserID, &pending.SecretVersion,
+		&pending.GrantID, &pending.TenantID, &pending.SecretID, &pending.Revision, &ownerType, &pending.Owner.TenantID, &pending.Owner.UserID, &pending.SecretVersion,
 		&pending.ApplicationKey, &pending.Audience, &pending.RouteKey, &pending.RouteRevision, &pending.ConnectionKey, &pending.ConnectionRevision,
 		&pending.Purpose, &issuedAt, &expiresAt,
 	)
@@ -623,7 +626,7 @@ func scanManagedUseGrant(row scanner) (domain.ManagedUseGrant, error) {
 	var ownerType string
 	var issuedAt, expiresAt, revokedAt int64
 	err := row.Scan(
-		&grant.GrantID, &grant.TenantID, &grant.SecretID, &ownerType, &grant.Owner.TenantID, &grant.Owner.UserID, &grant.SecretVersion,
+		&grant.GrantID, &grant.TenantID, &grant.SecretID, &grant.Revision, &ownerType, &grant.Owner.TenantID, &grant.Owner.UserID, &grant.SecretVersion,
 		&grant.ApplicationKey, &grant.Audience, &grant.RouteKey, &grant.RouteRevision, &grant.ConnectionKey, &grant.ConnectionRevision,
 		&grant.Purpose, &grant.AuthorizationRevision, &grant.Active, &issuedAt, &expiresAt, &revokedAt,
 	)

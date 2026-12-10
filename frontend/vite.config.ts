@@ -9,7 +9,7 @@ export default defineConfig({
     lib: {
       entry: "src/index.tsx",
       formats: ["es"],
-      fileName: () => "praxis-secret-module.v0.1.0.js",
+      fileName: () => "praxis-secret-module.v0.2.0.js",
     },
     outDir: "../internal/httpapi/frontendmodule/assets",
     rollupOptions: { output: { inlineDynamicImports: true } },

@@ -136,7 +136,7 @@ func TestTenantOwnedUseGrantAllowsOnlyControlVerifiedTenantUser(t *testing.T) {
 
 func TestPendingUseGrantRequiresExactTenantScopeAndPinsGatewayRevision(t *testing.T) {
 	pending := PendingUseGrant{
-		GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a",
+		GrantID: "grant-a", Revision: 1, TenantID: "tenant-a", SecretID: "secret-a",
 		Owner: Owner{Type: OwnerUser, TenantID: "tenant-a", UserID: "user-a"}, SecretVersion: 3,
 		ApplicationKey: GatewayApplication, Audience: SecretAudience,
 		RouteKey: "route-a", RouteRevision: "route-revision-a", ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: NativeModelPurpose,
@@ -246,7 +246,7 @@ func TestUseGrantBindsOwnerVersionAudienceAndTTL(t *testing.T) {
 
 func TestManagedUseGrantDistinguishesPendingActiveAndRevokedStates(t *testing.T) {
 	base := ManagedUseGrant{
-		GrantID: "grant-a", TenantID: "tenant-a", SecretID: "secret-a",
+		GrantID: "grant-a", Revision: 1, TenantID: "tenant-a", SecretID: "secret-a",
 		Owner: Owner{Type: OwnerUser, TenantID: "tenant-a", UserID: "user-a"}, SecretVersion: 2,
 		ApplicationKey: GatewayApplication, Audience: SecretAudience,
 		RouteKey: "route-a", RouteRevision: "route-revision-a",
@@ -257,12 +257,14 @@ func TestManagedUseGrantDistinguishesPendingActiveAndRevokedStates(t *testing.T)
 		t.Fatal("pending grant was rejected")
 	}
 	active := base
+	active.Revision = 2
 	active.Active = true
 	active.AuthorizationRevision = "revision-a"
 	if active.Validate() != nil {
 		t.Fatal("active grant was rejected")
 	}
 	revoked := active
+	revoked.Revision = 3
 	revoked.Active = false
 	revoked.RevokedAt = modelTestNow
 	if revoked.Validate() != nil {
@@ -298,11 +300,11 @@ func TestManagedUseGrantDistinguishesPendingActiveAndRevokedStates(t *testing.T)
 	if future.OwnedBy(metadata) {
 		t.Fatal("future secret version was accepted")
 	}
-	revocation, err := base.Revocation(modelTestNow)
+	revocation, err := base.Revocation(modelTestNow, 1)
 	if err != nil || !revocation.Matches(base) || !revocation.RevokedAt.Equal(modelTestNow) {
 		t.Fatalf("revocation=%+v err=%v", revocation, err)
 	}
-	replayed, err := revoked.Revocation(modelTestNow.Add(time.Hour))
+	replayed, err := revoked.Revocation(modelTestNow.Add(time.Hour), 2)
 	if err != nil || !replayed.RevokedAt.Equal(revoked.RevokedAt) {
 		t.Fatalf("replayed=%+v err=%v", replayed, err)
 	}

@@ -3,6 +3,7 @@ package secretvault
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -179,13 +180,11 @@ type createRequest struct {
 }
 
 type rotateRequest struct {
-	ExpectedVersion int64  `json:"expected_version"`
-	SecretValue     []byte `json:"secret_value"`
+	SecretValue []byte `json:"secret_value"`
 }
 
 type revokeRequest struct {
-	ExpectedVersion int64  `json:"expected_version"`
-	Reason          string `json:"reason"`
+	Reason string `json:"reason"`
 }
 
 type issueUseGrantRequest struct {
@@ -203,6 +202,7 @@ type revokeUseGrantRequest struct {
 
 type useGrantResponse struct {
 	GrantID            string    `json:"grant_id"`
+	Revision           int64     `json:"revision"`
 	SecretID           string    `json:"secret_id"`
 	RouteKey           string    `json:"route_key"`
 	RouteRevision      string    `json:"route_revision"`
@@ -215,6 +215,7 @@ type useGrantResponse struct {
 
 type managedUseGrantResponse struct {
 	GrantID            string     `json:"grant_id"`
+	Revision           int64      `json:"revision"`
 	SecretID           string     `json:"secret_id"`
 	SecretVersion      int64      `json:"secret_version"`
 	RouteKey           string     `json:"route_key"`
@@ -236,6 +237,7 @@ type useGrantListResponse struct {
 type useGrantRevocationResponse struct {
 	GrantID   string    `json:"grant_id"`
 	SecretID  string    `json:"secret_id"`
+	Revision  int64     `json:"revision"`
 	Status    string    `json:"status"`
 	RevokedAt time.Time `json:"revoked_at"`
 }
@@ -413,8 +415,9 @@ func (handler *managementHandler) rotate(response http.ResponseWriter, request *
 		return
 	}
 	defer erase(input.SecretValue)
+	expectedVersion, versionErr := expectedRevision(request)
 	value, err := domain.NewSecretValue(input.SecretValue)
-	if err != nil || input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) {
+	if err != nil || versionErr != nil || !validIdentifier(request.PathValue("secretID")) {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretRotation)
 		return
 	}
@@ -427,7 +430,7 @@ func (handler *managementHandler) rotate(response http.ResponseWriter, request *
 	metadata, replayed, err := handlers.Rotate(
 		request.Context(), handler.capabilities, handler.protector, handler.fingerprinter, handler.ids, handler.clock,
 		handlers.RotateCommand{
-			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: input.ExpectedVersion,
+			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: expectedVersion,
 			Value: value, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
 		},
 	)
@@ -441,7 +444,8 @@ func (handler *managementHandler) revoke(response http.ResponseWriter, request *
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
-	if input.ExpectedVersion < 1 || !validIdentifier(request.PathValue("secretID")) {
+	expectedVersion, versionErr := expectedRevision(request)
+	if versionErr != nil || !validIdentifier(request.PathValue("secretID")) {
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectSecretRevocation)
 		return
 	}
@@ -453,7 +457,7 @@ func (handler *managementHandler) revoke(response http.ResponseWriter, request *
 	metadata, replayed, err := handlers.Revoke(
 		request.Context(), handler.capabilities, handler.fingerprinter, handler.ids, handler.clock,
 		handlers.RevokeCommand{
-			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: input.ExpectedVersion,
+			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: expectedVersion,
 			Reason: input.Reason, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
 		},
 	)
@@ -496,10 +500,10 @@ func (handler *managementHandler) issueUseGrant(response http.ResponseWriter, re
 		status = http.StatusOK
 	}
 	writeManagementJSON(response, status, useGrantResponse{
-		GrantID: grant.GrantID, SecretID: grant.SecretID, RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
+		GrantID: grant.GrantID, Revision: grant.Revision, SecretID: grant.SecretID, RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
 		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision, Purpose: grant.Purpose,
 		Status: "pending_activation", ExpiresAt: grant.ExpiresAt.UTC(),
-	})
+	}, grant.Revision)
 }
 
 func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, request *http.Request) {
@@ -513,6 +517,11 @@ func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, r
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectUseGrantRevocation)
 		return
 	}
+	expectedVersion, err := expectedRevision(request)
+	if err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectUseGrantRevocation)
+		return
+	}
 	principal, err := handler.managementPrincipal(request, policy)
 	if err != nil {
 		handler.writeManagementError(response, request, err)
@@ -522,7 +531,8 @@ func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, r
 		request.Context(), handler.capabilities, handler.fingerprinter, handler.ids, handler.clock,
 		handlers.RevokeUseGrantCommand{
 			Principal: principal, SecretID: request.PathValue("secretID"), GrantID: request.PathValue("grantID"),
-			Reason: input.Reason, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+			ExpectedRevision: expectedVersion, Reason: input.Reason,
+			IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
 		},
 	)
 	if err != nil {
@@ -533,8 +543,9 @@ func (handler *managementHandler) revokeUseGrant(response http.ResponseWriter, r
 		response.Header().Set("Idempotency-Replayed", "true")
 	}
 	writeManagementJSON(response, http.StatusOK, useGrantRevocationResponse{
-		GrantID: revocation.GrantID, SecretID: revocation.SecretID, Status: "revoked", RevokedAt: revocation.RevokedAt.UTC(),
-	})
+		GrantID: revocation.GrantID, SecretID: revocation.SecretID, Revision: revocation.Revision,
+		Status: "revoked", RevokedAt: revocation.RevokedAt.UTC(),
+	}, revocation.Revision)
 }
 
 func (handler *managementHandler) managementPrincipal(request *http.Request, policy EndpointPolicy) (domain.Principal, error) {
@@ -574,7 +585,7 @@ func (handler *managementHandler) writeMutationResult(
 		response.Header().Set("Idempotency-Replayed", "true")
 		createdStatus = http.StatusOK
 	}
-	writeManagementJSON(response, createdStatus, metadataDTO(metadata))
+	writeManagementJSON(response, createdStatus, metadataDTO(metadata), metadata.Version)
 }
 
 func (handler *managementHandler) writeManagementError(response http.ResponseWriter, request *http.Request, err error) {
@@ -616,9 +627,30 @@ func managedUseGrantDTO(grant domain.ManagedUseGrant, now time.Time) managedUseG
 		revokedAt = &value
 	}
 	return managedUseGrantResponse{
-		GrantID: grant.GrantID, SecretID: grant.SecretID, SecretVersion: grant.SecretVersion,
+		GrantID: grant.GrantID, Revision: grant.Revision, SecretID: grant.SecretID, SecretVersion: grant.SecretVersion,
 		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
 		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision,
 		Purpose: grant.Purpose, Status: status, IssuedAt: grant.IssuedAt.UTC(), ExpiresAt: grant.ExpiresAt.UTC(), RevokedAt: revokedAt,
 	}
+}
+
+func expectedRevision(request *http.Request) (int64, error) {
+	values := request.Header.Values("If-Match")
+	if len(values) != 1 {
+		return 0, domain.ErrInvalid
+	}
+	raw := strings.TrimSpace(values[0])
+	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, domain.ErrInvalid
+	}
+	token := raw[1 : len(raw)-1]
+	value, err := strconv.ParseInt(token, 10, 64)
+	if err != nil || value < 1 || value == math.MaxInt64 || strconv.FormatInt(value, 10) != token {
+		return 0, domain.ErrInvalid
+	}
+	return value, nil
+}
+
+func revisionETag(revision int64) string {
+	return `"` + strconv.FormatInt(revision, 10) + `"`
 }

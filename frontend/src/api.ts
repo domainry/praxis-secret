@@ -17,6 +17,7 @@ export interface SecretMetadata {
 
 export interface UseGrant {
   grantId: string;
+  revision: number;
   secretId: string;
   secretVersion: number;
   routeKey: string;
@@ -42,7 +43,7 @@ export interface IssueGrantInput {
   connectionRevision: string;
   expiresInSeconds: number;
 }
-export interface RevokeGrantInput { secretId: string; grantId: string; reason: string }
+export interface RevokeGrantInput { secretId: string; grantId: string; expectedRevision: number; reason: string }
 
 export class ApiFailure extends Error {
   constructor(readonly status: number, readonly code: string) {
@@ -69,27 +70,34 @@ export class SecretClient {
   }
 
   async create(input: CreateSecretInput, signal?: AbortSignal): Promise<SecretMetadata> {
-    return this.write(this.collection(), {
+    const result = await this.write(this.collection(), {
       name: input.name,
       kind: input.kind,
       secret_value: encodeBase64(input.secretValue),
-    }, signal).then((value) => parseSecret(value, this.scope));
+    }, signal);
+    const value = parseSecret(result.value, this.scope);
+    if (value.version !== result.revision) invalidResponse();
+    return value;
   }
 
   async rotate(input: RotateSecretInput, signal?: AbortSignal): Promise<SecretMetadata> {
     assertIdentifier(input.secretId);
-    return this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/rotate`, {
-      expected_version: input.expectedVersion,
+    const result = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/rotate`, {
       secret_value: encodeBase64(input.secretValue),
-    }, signal).then((value) => parseSecret(value, this.scope));
+    }, signal, input.expectedVersion);
+    const value = parseSecret(result.value, this.scope);
+    if (value.version !== result.revision) invalidResponse();
+    return value;
   }
 
   async revoke(input: RevokeSecretInput, signal?: AbortSignal): Promise<SecretMetadata> {
     assertIdentifier(input.secretId);
-    return this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/revoke`, {
-      expected_version: input.expectedVersion,
+    const result = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/revoke`, {
       reason: input.reason,
-    }, signal).then((value) => parseSecret(value, this.scope));
+    }, signal, input.expectedVersion);
+    const value = parseSecret(result.value, this.scope);
+    if (value.version !== result.revision) invalidResponse();
+    return value;
   }
 
   async grants(secretId: string, cursor?: string, signal?: AbortSignal): Promise<CursorPage<UseGrant>> {
@@ -105,7 +113,7 @@ export class SecretClient {
 
   async issueGrant(input: IssueGrantInput, signal?: AbortSignal): Promise<void> {
     assertIdentifier(input.secretId);
-    const value = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/use-grants`, {
+    const result = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/use-grants`, {
       route_key: input.routeKey,
       route_revision: input.routeRevision,
       connection_key: input.connectionKey,
@@ -113,31 +121,39 @@ export class SecretClient {
       purpose: "native_model_provider",
       expires_in_seconds: input.expiresInSeconds,
     }, signal);
-    parseIssuedGrant(value, input.secretId);
+    const revision = parseIssuedGrant(result.value, input.secretId);
+    if (revision !== result.revision) invalidResponse();
   }
 
   async revokeGrant(input: RevokeGrantInput, signal?: AbortSignal): Promise<void> {
     assertIdentifier(input.secretId);
     assertIdentifier(input.grantId);
-    const value = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/use-grants/${encodeURIComponent(input.grantId)}/revoke`, {
+    const result = await this.write(`${this.collection()}/${encodeURIComponent(input.secretId)}/use-grants/${encodeURIComponent(input.grantId)}/revoke`, {
       reason: input.reason,
-    }, signal);
-    if (!isRecord(value) || !exactKeys(value, ["grant_id", "secret_id", "status", "revoked_at"]) ||
-        value.grant_id !== input.grantId || value.secret_id !== input.secretId || value.status !== "revoked" || !validInstant(value.revoked_at)) {
+    }, signal, input.expectedRevision);
+    const value = result.value;
+    if (!isRecord(value) || !exactKeys(value, ["grant_id", "secret_id", "revision", "status", "revoked_at"]) ||
+        value.grant_id !== input.grantId || value.secret_id !== input.secretId || !positiveInteger(value.revision) ||
+        value.revision !== result.revision || value.status !== "revoked" || !validInstant(value.revoked_at)) {
       invalidResponse();
     }
   }
 
   private collection(): string { return this.scope === "own" ? `${basePath}/user-secrets` : `${basePath}/tenant-secrets`; }
 
-  private async write(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  private async write(path: string, body: Record<string, unknown>, signal?: AbortSignal, expectedRevision?: number): Promise<{ value: unknown; revision: number }> {
+    if (expectedRevision !== undefined && !positiveInteger(expectedRevision)) throw new ApiFailure(400, "invalid_request");
     const response = await this.request(path, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": crypto.randomUUID(),
+        ...(expectedRevision === undefined ? {} : { "If-Match": `"${expectedRevision}"` }),
+      },
       body: JSON.stringify(body),
       signal,
     });
-    return responseJSON(response);
+    return { value: await responseJSON(response), revision: responseRevision(response) };
   }
 
   private request(path: string, init: RequestInit): Promise<Response> {
@@ -160,13 +176,13 @@ export function parseSecretPage(value: unknown, scope: SecretScope): CursorPage<
 }
 
 export function parseSecret(value: unknown, scope: SecretScope): SecretMetadata {
-	const ownerType = scope === "own" ? "user" : "tenant";
+  const ownerType = scope === "own" ? "user" : "tenant";
   if (!isRecord(value) || !exactKeys(value, ["secret_id", "owner_type", "name", "kind", "status", "version", "created_at", "updated_at", "last_rotated_at"]) ||
-		!validIdentifier(value.secret_id) || value.owner_type !== ownerType ||
+      !validIdentifier(value.secret_id) || value.owner_type !== ownerType ||
       !validText(value.name, 160) || !validIdentifier(value.kind) || (value.status !== "active" && value.status !== "revoked") ||
       !positiveInteger(value.version) || !validInstant(value.created_at) || !validInstant(value.updated_at) || !validInstant(value.last_rotated_at)) invalidResponse();
   return {
-		secretId: value.secret_id, ownerType, name: value.name, kind: value.kind, status: value.status,
+    secretId: value.secret_id, ownerType, name: value.name, kind: value.kind, status: value.status,
     version: value.version, createdAt: value.created_at, updatedAt: value.updated_at, lastRotatedAt: value.last_rotated_at,
   };
 }
@@ -183,14 +199,14 @@ export function parseGrantPage(value: unknown, secretId: string): CursorPage<Use
 
 function parseGrant(value: unknown, secretId: string): UseGrant {
   if (!isRecord(value)) invalidResponse();
-  const keys = ["grant_id", "secret_id", "secret_version", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "issued_at", "expires_at", ...(value.status === "revoked" ? ["revoked_at"] : [])];
-  if (!exactKeys(value, keys) || !validIdentifier(value.grant_id) || value.secret_id !== secretId || !positiveInteger(value.secret_version) ||
+  const keys = ["grant_id", "revision", "secret_id", "secret_version", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "issued_at", "expires_at", ...(value.status === "revoked" ? ["revoked_at"] : [])];
+  if (!exactKeys(value, keys) || !validIdentifier(value.grant_id) || !positiveInteger(value.revision) || value.secret_id !== secretId || !positiveInteger(value.secret_version) ||
       ![value.route_key, value.route_revision, value.connection_key, value.connection_revision, value.purpose].every(validIdentifier) ||
       !["pending_activation", "active", "expired", "revoked"].includes(String(value.status)) ||
       !validInstant(value.issued_at) || !validInstant(value.expires_at) ||
       (value.status === "revoked" && !validInstant(value.revoked_at))) invalidResponse();
   return {
-    grantId: value.grant_id as string, secretId, secretVersion: value.secret_version as number,
+    grantId: value.grant_id as string, revision: value.revision as number, secretId, secretVersion: value.secret_version as number,
     routeKey: value.route_key as string, routeRevision: value.route_revision as string,
     connectionKey: value.connection_key as string, connectionRevision: value.connection_revision as string,
     purpose: value.purpose as string, status: value.status as GrantStatus,
@@ -199,10 +215,20 @@ function parseGrant(value: unknown, secretId: string): UseGrant {
   };
 }
 
-function parseIssuedGrant(value: unknown, secretId: string): void {
-  if (!isRecord(value) || !exactKeys(value, ["grant_id", "secret_id", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "expires_at"]) ||
-      !validIdentifier(value.grant_id) || value.secret_id !== secretId || ![value.route_key, value.route_revision, value.connection_key, value.connection_revision, value.purpose].every(validIdentifier) ||
+function parseIssuedGrant(value: unknown, secretId: string): number {
+  if (!isRecord(value) || !exactKeys(value, ["grant_id", "revision", "secret_id", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "expires_at"]) ||
+      !validIdentifier(value.grant_id) || !positiveInteger(value.revision) || value.secret_id !== secretId || ![value.route_key, value.route_revision, value.connection_key, value.connection_revision, value.purpose].every(validIdentifier) ||
       value.status !== "pending_activation" || !validInstant(value.expires_at)) invalidResponse();
+  return value.revision;
+}
+
+function responseRevision(response: Response): number {
+  const raw = response.headers.get("ETag");
+  if (raw === null || !/^"[1-9][0-9]*"$/.test(raw)) invalidResponse();
+  const token = raw.slice(1, -1);
+  const revision = Number(token);
+  if (!positiveInteger(revision) || String(revision) !== token) invalidResponse();
+  return revision;
 }
 
 async function responseJSON(response: Response): Promise<unknown> {
@@ -242,12 +268,12 @@ async function readLimitedText(response: Response, limit: number): Promise<strin
 }
 
 function encodeBase64(value: string): string {
-	const bytes = new TextEncoder().encode(value);
-	let binary = "";
-	for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-		binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-	}
-	return btoa(binary);
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
 }
 function assertIdentifier(value: string): void { if (!validIdentifier(value)) throw new ApiFailure(400, "invalid_request"); }
 function validIdentifier(value: unknown): value is string { return typeof value === "string" && identifier.test(value); }

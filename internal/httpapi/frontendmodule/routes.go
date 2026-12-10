@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	ModuleBasePath = "/praxis/modules/praxis-secret/0.1.0"
+	ModuleBasePath = "/praxis/modules/praxis-secret/0.2.0"
 	manifestPath   = ModuleBasePath + "/module.json"
-	assetName      = "praxis-secret-module.v0.1.0.js"
+	assetName      = "praxis-secret-module.v0.2.0.js"
 	assetPath      = ModuleBasePath + "/" + assetName
 )
 
-//go:embed assets/module.json assets/praxis-secret-module.v0.1.0.js
+//go:embed assets/module.json assets/praxis-secret-module.v0.2.0.js
 var distribution embed.FS
 
 type descriptor struct {
@@ -104,7 +104,7 @@ func validateDescriptor(value descriptor, asset []byte) error {
 	ownCapability := []string{"secret.own.manage"}
 	tenantCapability := []string{"secret.tenant.manage"}
 	if value.Schema != "praxis-console-source-module-v1" || value.ModuleKey != "praxis-secret" || value.OwnerService != "praxis-secret" ||
-		value.Version != "0.1.0" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
+		value.Version != "0.2.0" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
 		value.MinimumConsoleVersion != "0.1.0" || len(value.Routes) != 2 ||
 		!exactRoute(value.Routes[0], "/secrets/mine", "mountPraxisSecretOwnModule", ownCapability) ||
 		!exactRoute(value.Routes[1], "/secrets/tenant", "mountPraxisSecretTenantModule", tenantCapability) ||
