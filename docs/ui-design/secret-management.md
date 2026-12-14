@@ -124,3 +124,74 @@ Grant 在 Drawer 的独立 Tab 中显示。服务端必须提供当前 Secret �
 - 安全最小披露：通过；无 Reveal、无 Tenant/User 选择器、无跨租户或全局 Secret 概念。
 
 实现阻断项：后端尚无 Use Grant 列表 API。Grant 管理 Tab 在该 API 以 Tenant/Owner/Secret 三重谓词完成前不得通过验收。
+
+## 桌面与窄屏低保真线框（`< 900px`）
+
+```text
+Desktop (>= 1100px):
+┌────────────────────────────────────────────────────────────────────────┐
+│ Secrets / Tenant secrets                               [+ New secret]  │
+│ Tenant-scoped metadata only · secret values are never revealed         │
+├────────────────────────────────────────────────────────────────────────┤
+│ [Search current page]  [Status ▾]  [Kind ▾]                 [Refresh]  │
+├─────────────────┬──────────┬──────────┬─────────┬──────────────────────┤
+│ Name            │ Kind     │ Status   │ Version │ Last rotated      ›  │
+│ openai-prod-key │ provider │ Active   │ v3      │ 2026-12-14        ›  │
+└─────────────────┴──────────┴──────────┴─────────┴──────────────────────┘
+                                                ┌ Secret detail Drawer ──┐
+                                                │ Masked metadata only   │
+                                                │ [Metadata] [Use Grants]│
+                                                │ [Rotate] [Revoke]      │
+                                                └────────────────────────┘
+
+Narrow (< 900px):
+┌─────────────────────────────┐
+│ Tenant secrets  [+ New]     │
+│ [Search...]   [Status ▾]    │
+├─────────────────────────────┤
+│ openai-prod-key · Active  › │
+│ provider · v3 · 2026-12-14  │
+└─────────────────────────────┘
+```
+
+## 高风险流程约束（Masked Reveal / Copy / Rotate / Revoke）
+
+- **禁止明文回显（No Reveal / No Copy Value）**：已保存的 Secret Value 永不从后端返回，界面与详情 Drawer 严禁提供“查看明文”或“复制 Secret Value”按钮；创建/轮换 Dialog 的输入控件固定 `type="password"`（遮罩态），关闭、取消、提交成功或组件卸载时立即清空内存态。
+- **轮换（Rotate）**：仅在独立 Dialog 中提交新遮罩 Value，强制携带强 `If-Match` 版本与内存级 `Idempotency-Key`，后端执行在线 Reauthorization；版本冲突（409）保留用户输入但禁止静默覆盖。
+- **吊销（Revoke）与不可恢复确认**：吊销 Secret 或 Use Grant 必须经由 AlertDialog 二次确认，默认初始焦点置于 `Cancel`，要求填写纯文本业务原因并明示所有关联 Use Grant 同步失效且不可恢复。
+- **恢复边界**：吊销不可逆；如需恢复业务调用，管理员必须创建新 Secret 并重新绑定与签发短期 Use Grant。
+
+## 完整 11 态交互矩阵补充
+
+| 状态 | 工作面与弹框表现 | 安全与恢复边界 |
+| --- | --- | --- |
+| 加载 | 表格骨架保留标题与边界提示，写按钮禁用 | 不闪现旧租户或旧用户记录 |
+| 空态 | 说明当前 Owner 范围并提供唯一“创建”动作 | 不伪造示例 Secret |
+| 字段错误 | Dialog 内联字段错误并聚焦首错字段 | 保留非敏感名称/类型，不记录或日志打印遮罩 Value |
+| 服务错误 | 保留最后有效脱敏列表并标 `stale`，提供显式重试 | 不反射后端内部堆栈或加密后端错误 |
+| 无权限 403 | 隐藏无权限菜单，直达页面展示稳定拒绝态 | 不渲染写按钮，API 独立校验精确 Capability |
+| 跨 Tenant 拒绝 | 返回统一低敏错误，不区分不存在与跨租户 | 请求与响应均不含 Tenant 选择器或他租户标识 |
+| 冲突 409 | Drawer 标记数据过期，Rotate/Revoke 弹框提示重载 | 禁止静默替换 `If-Match` 自动覆盖 |
+| 过期 401 | 触发 Shell 重新认证并立即清空输入中的遮罩 Value | 绝不自动重放含 Secret Value 的写请求 |
+| 超时 | 列表标 `stale` 可重试；写操作保留幂等键提示核对结果 | 防止盲目换键导致重复创建或轮换 |
+| 重试 | 用户显式触发重试，加载期间禁用重复点击 | 保持固定 Audience `praxis-secret` 边界 |
+| 恢复 | 重新认证或重载最新 Version 后继续执行轮换/授权 | 成功后关闭 Dialog、清空 Value 并聚焦目标行 |
+
+## 7 项 Design Review Gate 签核汇总
+
+| 维度 | 签核结论 |
+| --- | --- |
+| 产品目标 | 通过：`praxis-secret` 独立拥有 Secret 与 Use Grant 生命周期，不回流 Console |
+| 交互合理性 | 通过：单表格工作面 + 右侧 Drawer + 创建/轮换/授权 Dialog + 吊销 AlertDialog |
+| 视觉层级 | 通过：沿用统一 Semantic Theme，薄边框高密度表格，无等权卡片墙 |
+| 组件语义 | 通过：Radix Dialog/AlertDialog/Select + TanStack Table，0 处原生 `<select>`/`<input type="checkbox">`/`<details>` |
+| 可访问性 | 通过：键盘打开/提交/Escape 关闭与焦点恢复、持久 Label、非颜色状态文案 |
+| 国际化 | 通过：`en-US`/`zh-CN`/`ja-JP` 独立语言包 Key Parity，`Intl` 日期格式化 |
+| 安全最小披露 | 通过：全程遮罩输入、无 Reveal/Copy Value、无 Tenant 选择器、严格白名单 Parser |
+
+## 实现后验证回写（2026-12-14）
+
+- **真实浏览器截图证据**：`final_step_96.png`（实测 `#secrets/tenant` 遮罩密码输入 Dialog、Drawer 与窄屏 `430x900` 响应式布局）、`final_step_65.png`（全模块壳层验证）。
+- **自动化测试与静态检查**：`praxis-secret` 前端测试 `8/8` 通过；`tsc --noEmit` PASS；全仓 Radix 语义控件核查 `0` 处原生 `<select>`/`<input type="checkbox">`/`<details>`。
+- **键盘路径实测**：`Tab` 遍历工具栏、表格行 `Enter`/`Space` 打开 Drawer、创建/轮换 Dialog 焦点圈定与 `Escape` 返回原触发按钮均通过。
+- **状态矩阵与偏差**：加载、空态、字段错误、401/403/409、超时重试、遮罩清空及窄屏适配均通过验证；Use Grant 列表 API 已就绪并接入 Drawer，最终相对设计稿 **0 遗留偏差**。

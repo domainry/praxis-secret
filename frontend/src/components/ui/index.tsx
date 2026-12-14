@@ -1,0 +1,152 @@
+import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import * as SelectPrimitive from "@radix-ui/react-select";
+import { Check, ChevronDown, X } from "lucide-react";
+import React, { isValidElement, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+
+const EMPTY_SELECT_VALUE = "__praxis_empty__";
+const encodeSelectValue = (value: string) => (value === "" ? EMPTY_SELECT_VALUE : value);
+const decodeSelectValue = (value: string) => (value === EMPTY_SELECT_VALUE ? "" : value);
+
+interface ParsedSelectOption {
+  value: string;
+  label: ReactNode;
+  disabled?: boolean;
+}
+
+export interface SelectOptionProps {
+  value: string | number;
+  disabled?: boolean;
+  children?: ReactNode;
+}
+
+export function SelectOption(_props: SelectOptionProps): React.ReactElement | null {
+  return null;
+}
+
+function extractSelectOptions(children: ReactNode): ParsedSelectOption[] {
+  const options: ParsedSelectOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      options.push(...extractSelectOptions((child.props as { children?: ReactNode }).children));
+      return;
+    }
+    if (child.type === SelectOption || child.type === "option") {
+      const props = child.props as SelectOptionProps;
+      const rawValue = props.value === undefined ? "" : String(props.value);
+      options.push({ value: rawValue, label: props.children ?? rawValue, disabled: props.disabled });
+    }
+  });
+  return options;
+}
+
+export interface SelectProps {
+  id?: string;
+  name?: string;
+  value?: string | number;
+  defaultValue?: string | number;
+  placeholder?: string;
+  disabled?: boolean;
+  required?: boolean;
+  className?: string;
+  "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
+  onValueChange?: (value: string) => void;
+  onChange?: (event: { target: { value: string }; currentTarget: { value: string } }) => void;
+  children?: ReactNode;
+}
+
+export const Button = React.forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger" }>(
+  function Button({ className = "", variant = "secondary", ...props }, ref) {
+    return <button ref={ref} className={`ps-button ps-button--${variant} ${className}`} {...props} />;
+  },
+);
+
+export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input className={`ps-input ${className}`} {...props} />;
+}
+
+export function Select({
+  id, name, value, defaultValue, placeholder, disabled, required, className = "",
+  "aria-label": ariaLabel, "aria-labelledby": ariaLabelledBy, "aria-describedby": ariaDescribedBy, "aria-invalid": ariaInvalid,
+  onValueChange, onChange, children,
+}: SelectProps) {
+  const options = extractSelectOptions(children);
+  const encodedValue = value === undefined ? undefined : encodeSelectValue(String(value));
+  const encodedDefaultValue = defaultValue === undefined ? undefined : encodeSelectValue(String(defaultValue));
+  function handleValueChange(next: string) {
+    const decoded = decodeSelectValue(next);
+    onValueChange?.(decoded);
+    onChange?.({ target: { value: decoded }, currentTarget: { value: decoded } });
+  }
+  return <SelectPrimitive.Root name={name} value={encodedValue} defaultValue={encodedDefaultValue} disabled={disabled} required={required} onValueChange={handleValueChange}>
+    <SelectPrimitive.Trigger
+      id={id}
+      className={`ps-input ps-select-trigger ${className}`.trim()}
+      aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledBy}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid}
+    >
+      <SelectPrimitive.Value placeholder={placeholder} />
+      <SelectPrimitive.Icon className="ps-select-icon"><ChevronDown aria-hidden="true" size={15} /></SelectPrimitive.Icon>
+    </SelectPrimitive.Trigger>
+    <SelectPrimitive.Portal>
+      <SelectPrimitive.Content className="ps-select-content" position="popper" sideOffset={4}>
+        <SelectPrimitive.Viewport className="ps-select-viewport">
+          {options.map((option) => {
+            const encoded = encodeSelectValue(option.value);
+            return <SelectPrimitive.Item key={encoded} value={encoded} disabled={option.disabled} className="ps-select-item">
+              <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+              <SelectPrimitive.ItemIndicator className="ps-select-item-indicator"><Check aria-hidden="true" size={14} /></SelectPrimitive.ItemIndicator>
+            </SelectPrimitive.Item>;
+          })}
+        </SelectPrimitive.Viewport>
+      </SelectPrimitive.Content>
+    </SelectPrimitive.Portal>
+  </SelectPrimitive.Root>;
+}
+
+export function Badge({ tone, children }: { tone: "success" | "warning" | "danger" | "neutral"; children: ReactNode }) {
+  return <span className={`ps-badge ps-badge--${tone}`}>{children}</span>;
+}
+
+export const Dialog = DialogPrimitive.Root;
+export const AlertDialog = AlertDialogPrimitive.Root;
+export const AlertDialogCancel = AlertDialogPrimitive.Cancel;
+
+export function DialogContent({ title, description, closeLabel, kind = "modal", children }: {
+  title: string;
+  description: string;
+  closeLabel: string;
+  kind?: "modal" | "drawer";
+  children: ReactNode;
+}) {
+  return <DialogPrimitive.Portal>
+    <DialogPrimitive.Overlay className="ps-overlay" />
+    <DialogPrimitive.Content className={kind === "drawer" ? "ps-drawer" : "ps-modal"}>
+      <div className="ps-dialog-heading">
+        <div>
+          <DialogPrimitive.Title>{title}</DialogPrimitive.Title>
+          <DialogPrimitive.Description>{description}</DialogPrimitive.Description>
+        </div>
+        <DialogPrimitive.Close className="ps-icon-button" aria-label={closeLabel}><X aria-hidden="true" size={18} /></DialogPrimitive.Close>
+      </div>
+      <div className="ps-dialog-body">{children}</div>
+    </DialogPrimitive.Content>
+  </DialogPrimitive.Portal>;
+}
+
+export function AlertDialogContent({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+  return <AlertDialogPrimitive.Portal>
+    <AlertDialogPrimitive.Overlay className="ps-overlay" />
+    <AlertDialogPrimitive.Content className="ps-alert">
+      <AlertDialogPrimitive.Title>{title}</AlertDialogPrimitive.Title>
+      <AlertDialogPrimitive.Description>{description}</AlertDialogPrimitive.Description>
+      {children}
+    </AlertDialogPrimitive.Content>
+  </AlertDialogPrimitive.Portal>;
+}

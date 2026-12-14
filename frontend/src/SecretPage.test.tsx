@@ -18,6 +18,13 @@ test("page separates user boundary and keeps create form in a modal", async () =
   render(<SecretPage host={host} scope="own" />);
   assert.ok(await screen.findByText("Private to your user identity"));
   assert.equal(screen.queryByLabelText("Secret value"), null);
+  const statusTrigger = screen.getByRole("combobox", { name: "Status" });
+  fireEvent.keyDown(statusTrigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "Revoked" }));
+  assert.equal(screen.queryByText("Provider credential"), null);
+  fireEvent.keyDown(statusTrigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("option", { name: "All statuses" }));
+  assert.ok(await screen.findByText("Provider credential"));
   fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
   const dialog = await screen.findByRole("dialog");
   assert.ok(dialog);

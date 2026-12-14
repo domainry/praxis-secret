@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const output = resolve(root, "../internal/httpapi/frontendmodule/assets");
+const output = resolve(root, "../backend/internal/httpapi/frontendmodule/assets");
 const entry = "praxis-secret-module.v0.2.0.js";
 const moduleBasePath = "/praxis/modules/praxis-secret/0.2.0";
 const bytes = await readFile(resolve(output, entry));
@@ -40,7 +40,7 @@ const descriptor = {
     { group: "resources", key: "my-secrets", route: "/secrets/mine", icon: "key-round", labels: { "en-US": "My secrets", "zh-CN": "我的 Secret", "ja-JP": "自分の Secret" }, required_capabilities: ["secret.own.manage"] },
     { group: "resources", key: "organization-secrets", route: "/secrets/tenant", icon: "key-round", labels: { "en-US": "Organization secrets", "zh-CN": "组织 Secret", "ja-JP": "組織の Secret" }, required_capabilities: ["secret.tenant.manage"] },
   ],
-  api_bindings: [{ audience: "praxis-secret", path_prefixes: ["/api/secret-management/v1/"], methods: ["GET", "POST"] }],
+  api_bindings: [{ audience: "praxis-secret", path_prefixes: ["/api/secret-management/v1/"], methods: ["GET", "POST"], browser_session_path: "/api/secret/v1/auth" }],
   locales: ["en-US", "zh-CN", "ja-JP"],
   minimum_console_version: "0.1.0",
 };

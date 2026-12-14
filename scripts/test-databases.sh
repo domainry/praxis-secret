@@ -113,5 +113,5 @@ export PRAXIS_SECRET_TEST_POSTGRES_SCHEMA=public
 export PRAXIS_SECRET_TEST_MYSQL_DSN="praxis_secret:${database_password}@tcp(127.0.0.1:${mysql_port})/praxis_secret?parseTime=true&timeout=5s&readTimeout=5s&writeTimeout=5s"
 export PRAXIS_SECRET_TEST_TIDB_DSN="root:@tcp(127.0.0.1:${tidb_port})/test?parseTime=true&timeout=5s&readTimeout=5s&writeTimeout=5s"
 
-cd "$repository_root"
+cd "$repository_root/backend"
 go test ./internal/runtimebindings/secretvault -run '^TestExternalDatabaseSecretVaultContract$' -count=1 -v

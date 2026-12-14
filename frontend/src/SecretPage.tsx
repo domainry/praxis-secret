@@ -3,13 +3,19 @@ import { ChevronRight, KeyRound, LockKeyhole, Plus, RotateCw, Search, ShieldChec
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiFailure,
-  SecretClient,
+  createSecret,
+  issueUseGrant,
+  listSecrets,
+  listUseGrants,
+  revokeSecret,
+  revokeUseGrant,
+  rotateSecret,
   type CursorPage,
   type SecretMetadata,
   type SecretStatus,
   type UseGrant,
-} from "./api";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, Badge, Button, Dialog, DialogContent, Input, Select } from "./components/ui";
+} from "./project-client";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, Badge, Button, Dialog, DialogContent, Input, Select, SelectOption } from "./components/ui";
 import type { PraxisSecretHost, SecretScope } from "./contracts";
 import { translator, type Translator } from "./i18n";
 
@@ -18,7 +24,6 @@ type SecretDialog = "create" | "rotate" | "grant" | undefined;
 
 export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: SecretScope }) {
   const t = useMemo(() => translator(host.locale), [host.locale]);
-  const client = useMemo(() => new SecretClient(host, scope), [host, scope]);
   const [navigation, setNavigation] = useState<{ index: number; cursors: Array<string | undefined> }>({ index: 0, cursors: [undefined] });
   const [state, setState] = useState<LoadState<CursorPage<SecretMetadata>>>({ loading: true });
   const [attempt, setAttempt] = useState(0);
@@ -31,12 +36,12 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
   useEffect(() => {
     const controller = new AbortController();
     setState((current) => ({ ...current, loading: true, error: undefined }));
-    client.list(navigation.cursors[navigation.index], controller.signal).then(
+    listSecrets(host, scope, navigation.cursors[navigation.index], controller.signal).then(
       (value) => setState({ loading: false, value }),
       (error: unknown) => { if (!controller.signal.aborted) setState((current) => ({ ...current, loading: false, error: asFailure(error) })); },
     );
     return () => controller.abort();
-  }, [client, navigation.index, navigation.cursors, attempt]);
+  }, [host, scope, navigation.index, navigation.cursors, attempt]);
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLocaleLowerCase(t.locale);
@@ -93,7 +98,7 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
       <div className="ps-toolbar">
         <label className="ps-search"><span className="ps-sr-only">{t.text("search")}</span><Search aria-hidden="true" size={16} /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t.text("searchPlaceholder")} /></label>
         <Select aria-label={t.text("status")} value={status} onChange={(event) => setStatus(event.target.value as "all" | SecretStatus)}>
-          <option value="all">{t.text("allStatuses")}</option><option value="active">{t.text("active")}</option><option value="revoked">{t.text("revoked")}</option>
+          <SelectOption value="all">{t.text("allStatuses")}</SelectOption><SelectOption value="active">{t.text("active")}</SelectOption><SelectOption value="revoked">{t.text("revoked")}</SelectOption>
         </Select>
       </div>
       <div className="ps-table-boundary" aria-busy={state.loading}>
@@ -108,71 +113,71 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
       <div className="ps-pagination"><span>{t.text("page", { page: navigation.index + 1 })}</span><div><Button disabled={navigation.index === 0 || state.loading} onClick={() => setNavigation((current) => ({ ...current, index: current.index - 1 }))}>{t.text("previous")}</Button><Button disabled={!state.value?.nextCursor || state.loading} onClick={next}>{t.text("next")}</Button></div></div>
     </section>
 
-    <SecretDrawer value={selected} client={client} t={t} onClose={() => setSelected(undefined)} onRotate={() => setDialog("rotate")} onGrant={() => setDialog("grant")} onRevoke={() => selected && setRevokeSecret(selected)} />
-    <CreateDialog open={dialog === "create"} client={client} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={mutationComplete} />
-    <RotateDialog target={dialog === "rotate" ? selected : undefined} client={client} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={mutationComplete} />
-    <GrantDialog target={dialog === "grant" ? selected : undefined} client={client} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={() => { setDialog(undefined); refresh(); }} />
-    <RevokeSecretDialog target={revokeSecret} client={client} t={t} onOpenChange={(open) => { if (!open) setRevokeSecret(undefined); }} onComplete={(value) => { setRevokeSecret(undefined); setSelected(value); refresh(); }} />
+    <SecretDrawer value={selected} host={host} scope={scope} t={t} onClose={() => setSelected(undefined)} onRotate={() => setDialog("rotate")} onGrant={() => setDialog("grant")} onRevoke={() => selected && setRevokeSecret(selected)} />
+    <CreateDialog open={dialog === "create"} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={mutationComplete} />
+    <RotateDialog target={dialog === "rotate" ? selected : undefined} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={mutationComplete} />
+    <GrantDialog target={dialog === "grant" ? selected : undefined} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setDialog(undefined); }} onComplete={() => { setDialog(undefined); refresh(); }} />
+    <RevokeSecretDialog target={revokeSecret} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setRevokeSecret(undefined); }} onComplete={(value) => { setRevokeSecret(undefined); setSelected(value); refresh(); }} />
   </main>;
 }
 
-function SecretDrawer({ value, client, t, onClose, onRotate, onGrant, onRevoke }: { value?: SecretMetadata; client: SecretClient; t: Translator; onClose(): void; onRotate(): void; onGrant(): void; onRevoke(): void }) {
+function SecretDrawer({ value, host, scope, t, onClose, onRotate, onGrant, onRevoke }: { value?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onClose(): void; onRotate(): void; onGrant(): void; onRevoke(): void }) {
   return <Dialog open={Boolean(value)} onOpenChange={(open) => { if (!open) onClose(); }}>{value ? <DialogContent kind="drawer" title={value.name} description={t.text("detailsDescription")} closeLabel={t.text("close")}>
     <div className="ps-detail-actions"><Button onClick={onRotate} disabled={value.status !== "active"}><RotateCw aria-hidden="true" size={15} />{t.text("rotate")}</Button><Button variant="danger" onClick={onRevoke} disabled={value.status !== "active"}><Trash2 aria-hidden="true" size={15} />{t.text("revokeSecret")}</Button></div>
     <div className="ps-security-note"><LockKeyhole aria-hidden="true" size={17} /><span>{t.text("securityNote")}</span></div>
     <DetailGrid values={[[t.text("secretId"), value.secretId], [t.text("kind"), value.kind], [t.text("status"), t.text(value.status)], [t.text("version"), `v${value.version}`], [t.text("created"), t.dateTime(value.createdAt)], [t.text("updated"), t.dateTime(value.updatedAt)], [t.text("rotated"), t.dateTime(value.lastRotatedAt)]]} />
-    <GrantPanel secret={value} client={client} t={t} onIssue={onGrant} />
+    <GrantPanel secret={value} host={host} scope={scope} t={t} onIssue={onGrant} />
   </DialogContent> : null}</Dialog>;
 }
 
-function GrantPanel({ secret, client, t, onIssue }: { secret: SecretMetadata; client: SecretClient; t: Translator; onIssue(): void }) {
+function GrantPanel({ secret, host, scope, t, onIssue }: { secret: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onIssue(): void }) {
   const [state, setState] = useState<LoadState<CursorPage<UseGrant>>>({ loading: true });
   const [attempt, setAttempt] = useState(0);
   const [revoke, setRevoke] = useState<UseGrant>();
   useEffect(() => {
     const controller = new AbortController();
     setState((current) => ({ ...current, loading: true, error: undefined }));
-    client.grants(secret.secretId, undefined, controller.signal).then((value) => setState({ loading: false, value }), (error: unknown) => { if (!controller.signal.aborted) setState({ loading: false, error: asFailure(error) }); });
+    listUseGrants(host, scope, secret.secretId, undefined, controller.signal).then((value) => setState({ loading: false, value }), (error: unknown) => { if (!controller.signal.aborted) setState({ loading: false, error: asFailure(error) }); });
     return () => controller.abort();
-  }, [client, secret.secretId, attempt]);
+  }, [host, scope, secret.secretId, attempt]);
   return <section className="ps-grants"><div className="ps-section-heading"><div><h2>{t.text("grants")}</h2><span>{state.value?.items.length ?? 0}</span></div><Button variant="primary" onClick={onIssue} disabled={secret.status !== "active"}><Plus aria-hidden="true" size={15} />{t.text("issueGrant")}</Button></div>
     {state.loading && !state.value ? <p className="ps-state">{t.text("loading")}</p> : null}
-    {state.error && !state.value ? <p className="ps-state">{t.text("grantLoadFailed")} <button onClick={() => setAttempt((value) => value + 1)}>{t.text("retry")}</button></p> : null}
+    {state.error && !state.value ? <p className="ps-state">{t.text("grantLoadFailed")} <Button variant="ghost" onClick={() => setAttempt((value) => value + 1)}>{t.text("retry")}</Button></p> : null}
     {!state.loading && state.value?.items.length === 0 ? <p className="ps-state">{t.text("noGrants")}</p> : null}
     <div className="ps-grant-list">{state.value?.items.map((grant) => <article key={grant.grantId} className="ps-grant-card"><div><strong>{grant.routeKey}</strong><Badge tone={grantTone(grant.status)}>{t.text(grant.status)}</Badge></div><dl><dt>{t.text("connection")}</dt><dd>{grant.connectionKey}</dd><dt>{t.text("expires")}</dt><dd>{t.dateTime(grant.expiresAt)}</dd></dl><Button variant="ghost" disabled={grant.status === "revoked" || grant.status === "expired"} onClick={() => setRevoke(grant)}>{t.text("revokeGrant")}</Button></article>)}</div>
-    <RevokeGrantDialog target={revoke} client={client} t={t} onOpenChange={(open) => { if (!open) setRevoke(undefined); }} onComplete={() => { setRevoke(undefined); setAttempt((value) => value + 1); }} />
+    <RevokeGrantDialog target={revoke} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setRevoke(undefined); }} onComplete={() => { setRevoke(undefined); setAttempt((value) => value + 1); }} />
   </section>;
 }
 
-function CreateDialog({ open, client, t, onOpenChange, onComplete }: { open: boolean; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
+function CreateDialog({ open, host, scope, t, onOpenChange, onComplete }: { open: boolean; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
   const [name, setName] = useState(""); const [kind, setKind] = useState("provider_api_key"); const [secretValue, setSecretValue] = useState("");
   const mutation = useMutation();
   useEffect(() => { if (!open) { setName(""); setKind("provider_api_key"); setSecretValue(""); mutation.reset(); } }, [open]);
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!validName(name) || !validValue(secretValue)) { mutation.markInvalid(); return; } await mutation.run(() => client.create({ name, kind, secretValue }), onComplete); setSecretValue(""); }
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("createTitle")} description={t.text("createDescription")} closeLabel={t.text("close")}><form className="ps-form" onSubmit={submit}><Field label={t.text("name")}><Input value={name} onChange={(event) => setName(event.target.value)} maxLength={160} required autoFocus /></Field><Field label={t.text("kind")}><Select value={kind} onChange={(event) => setKind(event.target.value)}><option value="provider_api_key">provider_api_key</option><option value="bearer_token">bearer_token</option><option value="generic_credential">generic_credential</option></Select></Field><SecretValueField value={secretValue} setValue={setSecretValue} t={t} /> <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("save")} onCancel={() => onOpenChange(false)} /></form></DialogContent></Dialog>;
+  async function submit(event: React.FormEvent) { event.preventDefault(); if (!validName(name) || !validValue(secretValue)) { mutation.markInvalid(); return; } await mutation.run(() => createSecret(host, scope, { name, kind, secretValue }), onComplete); setSecretValue(""); }
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("createTitle")} description={t.text("createDescription")} closeLabel={t.text("close")}><form className="ps-form" onSubmit={submit}><Field label={t.text("name")}><Input value={name} onChange={(event) => setName(event.target.value)} maxLength={160} required autoFocus /></Field><Field label={t.text("kind")}><Select value={kind} onChange={(event) => setKind(event.target.value)}><SelectOption value="provider_api_key">provider_api_key</SelectOption><SelectOption value="bearer_token">bearer_token</SelectOption><SelectOption value="generic_credential">generic_credential</SelectOption></Select></Field><SecretValueField value={secretValue} setValue={setSecretValue} t={t} /> <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("save")} onCancel={() => onOpenChange(false)} /></form></DialogContent></Dialog>;
 }
 
-function RotateDialog({ target, client, t, onOpenChange, onComplete }: { target?: SecretMetadata; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
+function RotateDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
   const [secretValue, setSecretValue] = useState(""); const mutation = useMutation();
   useEffect(() => { if (!target) { setSecretValue(""); mutation.reset(); } }, [target]);
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || !validValue(secretValue)) { mutation.markInvalid(); return; } await mutation.run(() => client.rotate({ secretId: target.secretId, expectedVersion: target.version, secretValue }), onComplete); setSecretValue(""); }
+  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || !validValue(secretValue)) { mutation.markInvalid(); return; } await mutation.run(() => rotateSecret(host, scope, { secretId: target.secretId, expectedVersion: target.version, secretValue }), onComplete); setSecretValue(""); }
   return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("rotateTitle")} description={t.text("rotateDescription")} closeLabel={t.text("close")}><form className="ps-form" onSubmit={submit}><SecretValueField value={secretValue} setValue={setSecretValue} t={t} autoFocus /><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmRotate")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
 }
 
-function GrantDialog({ target, client, t, onOpenChange, onComplete }: { target?: SecretMetadata; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
+function GrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
   const [fields, setFields] = useState({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 3600 }); const mutation = useMutation();
   useEffect(() => { if (!target) { setFields({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 3600 }); mutation.reset(); } }, [target]);
   function update(name: string, value: string | number) { setFields((current) => ({ ...current, [name]: value })); }
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || ![fields.routeKey, fields.routeRevision, fields.connectionKey, fields.connectionRevision].every(validIdentifier)) { mutation.markInvalid(); return; } await mutation.run(() => client.issueGrant({ secretId: target.secretId, ...fields }), onComplete); }
-  return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("grantTitle")} description={t.text("grantDescription")} closeLabel={t.text("close")}><form className="ps-form ps-form-grid" onSubmit={submit}><Field label={t.text("routeKey")}><Input value={fields.routeKey} onChange={(event) => update("routeKey", event.target.value)} required autoFocus /></Field><Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field><Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => update("connectionKey", event.target.value)} required /></Field><Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field><Field label={t.text("ttl")}><Select value={fields.expiresInSeconds} onChange={(event) => update("expiresInSeconds", Number(event.target.value))}><option value={3600}>{t.text("oneHour")}</option><option value={21600}>{t.text("sixHours")}</option><option value={86400}>{t.text("oneDay")}</option><option value={604800}>{t.text("sevenDays")}</option></Select></Field><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmGrant")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
+  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || ![fields.routeKey, fields.routeRevision, fields.connectionKey, fields.connectionRevision].every(validIdentifier)) { mutation.markInvalid(); return; } await mutation.run(() => issueUseGrant(host, scope, { secretId: target.secretId, ...fields }), onComplete); }
+  return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("grantTitle")} description={t.text("grantDescription")} closeLabel={t.text("close")}><form className="ps-form ps-form-grid" onSubmit={submit}><Field label={t.text("routeKey")}><Input value={fields.routeKey} onChange={(event) => update("routeKey", event.target.value)} required autoFocus /></Field><Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field><Field label={t.text("connectionKey")}><Input value={fields.connectionKey} onChange={(event) => update("connectionKey", event.target.value)} required /></Field><Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field><Field label={t.text("ttl")}><Select value={fields.expiresInSeconds} onChange={(event) => update("expiresInSeconds", Number(event.target.value))}><SelectOption value={3600}>{t.text("oneHour")}</SelectOption><SelectOption value={21600}>{t.text("sixHours")}</SelectOption><SelectOption value={86400}>{t.text("oneDay")}</SelectOption><SelectOption value={604800}>{t.text("sevenDays")}</SelectOption></Select></Field><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmGrant")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
 }
 
-function RevokeSecretDialog({ target, client, t, onOpenChange, onComplete }: { target?: SecretMetadata; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
-  return <ReasonDialog open={Boolean(target)} title={t.text("revokeSecretTitle")} description={t.text("revokeSecretDescription")} clientAction={(reason) => target ? client.revoke({ secretId: target.secretId, expectedVersion: target.version, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+function RevokeSecretDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
+  return <ReasonDialog open={Boolean(target)} title={t.text("revokeSecretTitle")} description={t.text("revokeSecretDescription")} clientAction={(reason) => target ? revokeSecret(host, scope, { secretId: target.secretId, expectedVersion: target.version, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
-function RevokeGrantDialog({ target, client, t, onOpenChange, onComplete }: { target?: UseGrant; client: SecretClient; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
-  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={t.text("revokeGrantDescription")} clientAction={(reason) => target ? client.revokeGrant({ secretId: target.secretId, grantId: target.grantId, expectedRevision: target.revision, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+function RevokeGrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: UseGrant; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
+  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={t.text("revokeGrantDescription")} clientAction={(reason) => target ? revokeUseGrant(host, scope, { secretId: target.secretId, grantId: target.grantId, expectedRevision: target.revision, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
 function ReasonDialog<T>({ open, title, description, clientAction, t, onOpenChange, onComplete }: { open: boolean; title: string; description: string; clientAction(reason: string): Promise<T>; t: Translator; onOpenChange(open: boolean): void; onComplete(value: T): void }) {
@@ -199,7 +204,7 @@ function FormActions({ mutation, t, submit, onCancel }: { mutation: MutationStat
 function Field({ label, children }: { label: string; children: React.ReactNode }) { return <label className="ps-field"><span>{label}</span>{children}</label>; }
 function SecretValueField({ value, setValue, t, autoFocus = false }: { value: string; setValue(value: string): void; t: Translator; autoFocus?: boolean }) { return <Field label={t.text("secretValue")}><Input type="password" value={value} onChange={(event) => setValue(event.target.value)} minLength={1} maxLength={49152} required autoFocus={autoFocus} autoComplete="new-password" /><small>{t.text("secretValueHint")}</small></Field>; }
 function SummaryFact({ label, value, tone, icon }: { label: string; value: number; tone?: string; icon?: React.ReactNode }) { return <div className={`ps-summary-item ${tone ? `ps-summary-item--${tone}` : ""}`}><span>{icon}{label}</span><strong>{value}</strong></div>; }
-function StateRow({ columns, text, action, onAction }: { columns: number; text: string; action?: string; onAction?(): void }) { return <tr><td colSpan={columns}><div className="ps-state">{text}{action && onAction ? <button onClick={onAction}>{action}</button> : null}</div></td></tr>; }
+function StateRow({ columns, text, action, onAction }: { columns: number; text: string; action?: string; onAction?(): void }) { return <tr><td colSpan={columns}><div className="ps-state">{text}{action && onAction ? <Button variant="ghost" onClick={onAction}>{action}</Button> : null}</div></td></tr>; }
 function DetailGrid({ values }: { values: Array<[string, string]> }) { return <dl className="ps-detail-grid">{values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>; }
 function StatusBadge({ status, t }: { status: SecretStatus; t: Translator }) { return <Badge tone={status === "active" ? "success" : "danger"}>{t.text(status)}</Badge>; }
 function grantTone(status: UseGrant["status"]): "success" | "warning" | "danger" | "neutral" { if (status === "active") return "success"; if (status === "pending_activation") return "warning"; if (status === "revoked") return "danger"; return "neutral"; }
