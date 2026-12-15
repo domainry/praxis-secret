@@ -4,7 +4,7 @@ import { assertHost, secretCapabilities, type MountedPraxisSecretModule, type Pr
 import { SecretPage } from "./SecretPage";
 import styles from "./styles.css?inline";
 
-const styleMarker = "praxis-secret-module-v0.2.7";
+const styleMarker = "praxis-secret-module-v0.2.8";
 let mountCount = 0;
 type Mount = (container: HTMLElement, host: PraxisSecretHost) => MountedPraxisSecretModule;
 type SourceModuleRegistration = { moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
@@ -25,5 +25,5 @@ export function mountPraxisSecretOwnModule(container: HTMLElement, host: PraxisS
 export function mountPraxisSecretTenantModule(container: HTMLElement, host: PraxisSecretHost): MountedPraxisSecretModule { return mount(container, host, "tenant"); }
 function ensureStyles() { if (document.querySelector(`style[data-praxis-module="${styleMarker}"]`)) return; const element = document.createElement("style"); element.dataset.praxisModule = styleMarker; element.textContent = styles; document.head.append(element); }
 
-window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({ moduleKey: "praxis-secret", ownerService: "praxis-secret", version: "0.2.7", exports: { mountPraxisSecretOwnModule, mountPraxisSecretTenantModule } });
+window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({ moduleKey: "praxis-secret", ownerService: "praxis-secret", version: "0.2.8", exports: { mountPraxisSecretOwnModule, mountPraxisSecretTenantModule } });
 export type { MountedPraxisSecretModule, PraxisSecretHost } from "./contracts";
