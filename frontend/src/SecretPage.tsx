@@ -109,7 +109,13 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
 
   return <main className="ps-page">
     <header className="ps-page-header">
-      <div><h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1><p className="ps-context"><strong><ShieldCheck aria-hidden="true" size={15} />{t.text(scope === "own" ? "ownBoundaryTitle" : "tenantBoundaryTitle")}</strong>{t.text(scope === "own" ? "ownDescription" : "tenantDescription")}</p></div>
+      <div className="praxis-title">
+        <h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1>
+        <praxis-tip
+          label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")}
+          text={[t.text(scope === "own" ? "ownBoundaryTitle" : "tenantBoundaryTitle"), t.text(scope === "own" ? "ownDescription" : "tenantDescription")].filter(Boolean).join("：")}
+        />
+      </div>
       <Button variant="primary" onClick={() => setDialog("create")}><Plus aria-hidden="true" size={16} />{t.text("addSecret")}</Button>
     </header>
 

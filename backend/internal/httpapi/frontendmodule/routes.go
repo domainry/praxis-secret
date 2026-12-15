@@ -18,13 +18,13 @@ import (
 )
 
 const (
-	ModuleBasePath = "/praxis/modules/praxis-secret/0.2.6"
+	ModuleBasePath = "/praxis/modules/praxis-secret/0.2.7"
 	manifestPath   = ModuleBasePath + "/module.json"
-	assetName      = "praxis-secret-module.v0.2.6.js"
+	assetName      = "praxis-secret-module.v0.2.7.js"
 	assetPath      = ModuleBasePath + "/" + assetName
 )
 
-//go:embed assets/module.json assets/praxis-secret-module.v0.2.6.js
+//go:embed assets/module.json assets/praxis-secret-module.v0.2.7.js
 var distribution embed.FS
 
 type descriptor struct {
@@ -106,16 +106,16 @@ func validateDescriptor(value descriptor, asset []byte) error {
 	ownCapability := []string{"secret.own.manage"}
 	tenantCapability := []string{"secret.tenant.manage"}
 	if value.Schema != "praxis-console-source-module-v1" || value.ModuleKey != "praxis-secret" || value.OwnerService != "praxis-secret" ||
-		value.Version != "0.2.6" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
+		value.Version != "0.2.7" || value.ShellContractVersion != "praxis-console-shell-v1" || value.FrontendEntry != assetPath ||
 		value.MinimumConsoleVersion != "0.1.0" || len(value.Routes) != 2 ||
 		!exactRoute(value.Routes[0], "/secrets/mine", "mountPraxisSecretOwnModule", ownCapability) ||
 		!exactRoute(value.Routes[1], "/secrets/tenant", "mountPraxisSecretTenantModule", tenantCapability) ||
 		len(value.Navigation) != 2 ||
 		!exactNavigation(value.Navigation[0], "my-secrets", "/secrets/mine", ownCapability, map[string]string{
-			"en-US": "My secrets", "zh-CN": "我的 Secret", "ja-JP": "自分の Secret",
+			"en-US": "My secrets", "zh-CN": "个人密钥", "ja-JP": "自分の Secret",
 		}) ||
 		!exactNavigation(value.Navigation[1], "organization-secrets", "/secrets/tenant", tenantCapability, map[string]string{
-			"en-US": "Organization secrets", "zh-CN": "组织 Secret", "ja-JP": "組織の Secret",
+			"en-US": "Organization secrets", "zh-CN": "组织密钥", "ja-JP": "組織の Secret",
 		}) ||
 		len(value.APIBindings) != 1 || value.APIBindings[0].Audience != "praxis-secret" ||
 		!exactStrings(value.APIBindings[0].PathPrefixes, []string{"/api/secret-management/v1/"}) ||
