@@ -15,6 +15,7 @@ export interface BrokerRequest {
 }
 
 export interface PraxisSecretHost {
+  choices?: Partial<Record<"routes" | "connections", import("./choice").ChoiceSource>>;
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;

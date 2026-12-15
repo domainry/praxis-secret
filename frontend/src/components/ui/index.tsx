@@ -1,8 +1,9 @@
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as SelectPrimitive from "@radix-ui/react-select";
-import { Check, ChevronDown, X } from "lucide-react";
-import React, { isValidElement, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { Check, ChevronDown, MoreHorizontal, PanelRightClose, X } from "lucide-react";
+import React, { isValidElement, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 const EMPTY_SELECT_VALUE = "__praxis_empty__";
 const encodeSelectValue = (value: string) => (value === "" ? EMPTY_SELECT_VALUE : value);
@@ -149,4 +150,182 @@ export function AlertDialogContent({ title, description, children }: { title: st
       {children}
     </AlertDialogPrimitive.Content>
   </AlertDialogPrimitive.Portal>;
+}
+
+let activeInspectors = 0;
+
+export function InspectorPane({ open, title, description, collapseLabel, onClose, children }: {
+  open: boolean;
+  title: string;
+  description?: string;
+  collapseLabel: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const paneRef = useRef<HTMLElement>(null);
+  const [resizing, setResizing] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    activeInspectors += 1;
+    document.documentElement.dataset.praxisInspectorOpen = "true";
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      activeInspectors = Math.max(0, activeInspectors - 1);
+      if (activeInspectors === 0) delete document.documentElement.dataset.praxisInspectorOpen;
+    };
+  }, [open, onClose]);
+
+  function startResize(event: React.MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = paneRef.current?.getBoundingClientRect().width || 460;
+    setResizing(true);
+    function onMouseMove(moveEvent: MouseEvent) {
+      const next = Math.min(720, Math.max(340, Math.round(startWidth + (startX - moveEvent.clientX))));
+      document.documentElement.style.setProperty("--praxis-inspector-width", `${next}px`);
+    }
+    function onMouseUp() {
+      setResizing(false);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    }
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  }
+
+  function resetWidth() {
+    document.documentElement.style.setProperty("--praxis-inspector-width", "460px");
+  }
+
+  if (!open || typeof document === "undefined") return null;
+
+  return createPortal(
+    <aside ref={paneRef} className="praxis-inspector-pane ps-inspector" role="complementary" aria-label={title}>
+      <div
+        className="praxis-inspector-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        data-resizing={resizing ? "true" : undefined}
+        onMouseDown={startResize}
+        onDoubleClick={resetWidth}
+      />
+      <div className="ps-dialog-heading">
+        <div>
+          <h2>{title}</h2>
+          {description ? <p>{description}</p> : null}
+        </div>
+        <button type="button" className="ps-collapse-btn" onClick={onClose} aria-label={collapseLabel}>
+          <PanelRightClose aria-hidden="true" size={16} />
+          <span>{collapseLabel}</span>
+        </button>
+      </div>
+      <div className="ps-dialog-body">{children}</div>
+    </aside>,
+    document.body,
+  );
+}
+
+export interface RowActionItem {
+  key: string;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  variant?: "default" | "primary" | "danger";
+}
+
+export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: RowActionItem[]; moreLabel: string; maxInline?: number }) {
+  const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const inline = actions.slice(0, maxInline);
+  const overflow = actions.slice(maxInline);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    function onScroll() { setOpen(false); }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
+  function toggleMenu(event: React.MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    if (open) { setOpen(false); return; }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect && (rect.width > 0 || rect.height > 0)) {
+      setMenuStyle({ position: "fixed", top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
+    } else {
+      setMenuStyle(undefined);
+    }
+    setOpen(true);
+  }
+
+  return <div
+    ref={rootRef}
+    className="ps-row-actions"
+    onClick={(event) => event.stopPropagation()}
+    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
+  >
+    {inline.map((action) => (
+      <button
+        key={action.key}
+        type="button"
+        disabled={action.disabled}
+        className={`ps-row-action-btn${action.variant && action.variant !== "default" ? ` ps-row-action-btn--${action.variant}` : ""}`}
+        onClick={(event) => { event.stopPropagation(); action.onClick(); }}
+      >
+        {action.label}
+      </button>
+    ))}
+    {overflow.length > 0 && (
+      <div className="ps-row-actions-more">
+        <button
+          ref={triggerRef}
+          type="button"
+          className="ps-row-action-btn ps-row-action-btn--icon"
+          aria-label={moreLabel}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={toggleMenu}
+        >
+          <MoreHorizontal aria-hidden="true" size={15} />
+        </button>
+        {open && (
+          <div className="ps-row-actions-menu" role="menu" style={menuStyle}>
+            {overflow.map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                role="menuitem"
+                disabled={action.disabled}
+                className={`ps-row-actions-item${action.variant === "danger" ? " ps-row-actions-item--danger" : ""}`}
+                onClick={(event) => { event.stopPropagation(); setOpen(false); action.onClick(); }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )}
+  </div>;
 }

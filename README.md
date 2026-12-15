@@ -24,8 +24,8 @@
 
 同一 `31942` 端口还发布 Source Owner 前端：
 
-- `GET /praxis/modules/praxis-secret/0.2.0/module.json`
-- `GET /praxis/modules/praxis-secret/0.2.0/praxis-secret-module.v0.2.0.js`
+- `GET /praxis/modules/praxis-secret/0.2.3/module.json`
+- `GET /praxis/modules/praxis-secret/0.2.3/praxis-secret-module.v0.2.3.js`
 
 Console 只通过签名 Catalog 加载 `/secrets/mine` 和 `/secrets/tenant`。页面分别要求 `secret.own.manage` 与 `secret.tenant.manage`，没有跨 Tenant 选择器，也没有 Reveal/Copy Secret Value 功能；新增、轮换和 Grant 发放使用 Dialog，详情使用 Drawer，撤销使用确认对话框。前端只支持 `en-US`、`zh-CN`、`ja-JP` 三个源码 Locale 文件。
 - `POST /api/secret-service/v1/use`

@@ -51,3 +51,7 @@ Action blue 仅用于主操作与选中态；Danger red 专用于 Revoked、不�
 - Overlay 淡入 `120ms ease-out`，`prefers-reduced-motion: reduce` 禁用动画。
 - 所有可交互元素与可聚焦表格行具备 `3px` 清晰 `:focus-visible` 焦点环。
 - Radix Dialog / AlertDialog / Select 提供完整 Focus Trap、`Escape` 关闭、`aria-modal`、`aria-label` 与关闭后焦点恢复；`en-US`、`zh-CN`、`ja-JP` 三语 Catalog Key 严格一致。
+
+## 列表与详情
+
+个人与组织范围在标题区明确区分。计数和搜索仅描述已载入的当前页。列表优先显示名称、状态、类型、版本与轮换时间，完整标识和授权记录在详情中核对。手机按字段重排，保留行级键盘操作。创建、轮换和撤销仍在独立确认流程中完成。

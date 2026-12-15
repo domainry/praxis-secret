@@ -61,8 +61,10 @@ export async function listSecrets(
   scope: SecretScope,
   cursor?: string,
   signal?: AbortSignal,
+  limit = 20,
 ): Promise<CursorPage<SecretMetadata>> {
-  const query = new URLSearchParams({ limit: "50" });
+  if (!positiveInteger(limit) || limit > 100) throw new ApiFailure(400, "invalid_request");
+  const query = new URLSearchParams({ limit: String(limit) });
   if (cursor !== undefined) {
     if (!cursorPattern.test(cursor)) throw new ApiFailure(400, "invalid_request");
     query.set("cursor", cursor);
@@ -207,7 +209,7 @@ function request(host: PraxisSecretHost, path: string, init: RequestInit): Promi
 
 export function parseSecretPage(value: unknown, scope: SecretScope): CursorPage<SecretMetadata> {
   if (!isRecord(value) || !(exactKeys(value, ["items"]) || exactKeys(value, ["items", "next_cursor"])) ||
-      !Array.isArray(value.items) || value.items.length > 50 ||
+      !Array.isArray(value.items) || value.items.length > 100 ||
       ("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
   return {
     items: value.items.map((item) => parseSecret(item, scope)),

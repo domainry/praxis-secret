@@ -315,7 +315,8 @@ func (client *ControlWorkspaceClient) callControl(
 	}
 	defer clear(content)
 	mediaType, parameters, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if mediaErr != nil || mediaType != "application/json" || len(parameters) != 0 || rejectControlDuplicateJSONNames(content) != nil {
+	validParams := len(parameters) == 0 || (len(parameters) == 1 && strings.EqualFold(parameters["charset"], "utf-8"))
+	if mediaErr != nil || mediaType != "application/json" || !validParams || rejectControlDuplicateJSONNames(content) != nil {
 		return ErrControlWorkspace
 	}
 	decoder := json.NewDecoder(bytes.NewReader(content))

@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-secret",
   "owner_service": "praxis-secret",
-  "version": "0.2.0",
+  "version": "0.2.6",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-secret/0.2.0/praxis-secret-module.v0.2.0.js",
-  "content_digest_sha256": "b501675de4c25e9ff9fb351bbe75e14e92f0a155e49497179b886868eb772638",
-  "integrity": "sha256-tQFnXeTCXp/5+zUbvnXhTpLwoVXklJcXm4hoaOt3Jjg=",
+  "frontend_entry": "/praxis/modules/praxis-secret/0.2.6/praxis-secret-module.v0.2.6.js",
+  "content_digest_sha256": "4961615fe3cee9373a72ca159971bbbdeb9c9771b49f617665888ab56a6e449e",
+  "integrity": "sha256-SWFhX+PO6Tc6csoVmXG7veucl3G0n2F2ZYiKtWpuRJ4=",
   "routes": [
     {
       "path": "/secrets/mine",
@@ -31,7 +31,7 @@
       "icon": "key-round",
       "labels": {
         "en-US": "My secrets",
-        "zh-CN": "我的 Secret",
+        "zh-CN": "个人密钥",
         "ja-JP": "自分の Secret"
       },
       "required_capabilities": [
@@ -45,7 +45,7 @@
       "icon": "key-round",
       "labels": {
         "en-US": "Organization secrets",
-        "zh-CN": "组织 Secret",
+        "zh-CN": "组织密钥",
         "ja-JP": "組織の Secret"
       },
       "required_capabilities": [
