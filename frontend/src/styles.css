@@ -114,3 +114,7 @@
 .ps-impact { display:grid; gap:3px; min-width:150px; max-width:300px; overflow-wrap:anywhere; }
 .ps-impact a,.ps-grant-card a { color:var(--ps-focus); text-decoration:underline; }
 .ps-impact span { color:#985315; font-weight:600; }
+
+/* Field-level validation: red message and control border. */
+.ps-field small.ps-field-error { color: var(--ps-danger); font-weight: 560; }
+.ps-field [aria-invalid="true"] { border-color: var(--ps-danger) !important; box-shadow: 0 0 0 1px var(--ps-danger); }

@@ -32,6 +32,6 @@ export const zhCN: MessageShape = {
   routeKey: "模型调用名称", routeRevision: "路由版本", connectionKey: "供应商连接", connectionRevision: "连接版本",
   ttl: "授权时长", oneHour: "1 小时", sixHours: "6 小时", oneDay: "24 小时", sevenDays: "7 天",
   cancel: "取消", save: "保存密钥", confirmRotate: "确认轮换", confirmGrant: "确认授权", confirmRevoke: "确认撤销",
-  working: "处理中…", close: "关闭", collapse: "收起", invalidForm: "请检查标记的字段。", mutationFailed: "操作失败，请刷新后重试。",
+  working: "处理中…", close: "关闭", collapse: "收起", invalidSecretName: "名称不能为空，首尾不能有空格，且不能包含 < > 或控制字符。", invalidSecretValue: "请输入密钥值（不超过 48 KB）。", invalidForm: "请检查标记的字段。", mutationFailed: "操作失败，请刷新后重试。",
   forbidden: "你已无权执行此操作。", conflict: "密钥已发生变化，请刷新后重试。", rateLimited: "请求过于频繁，请稍后重试。",
 };

@@ -32,6 +32,6 @@ export const jaJP: MessageShape = {
   routeKey: "ルートキー", routeRevision: "ルートリビジョン", connectionKey: "接続キー", connectionRevision: "接続リビジョン",
   ttl: "許可期間", oneHour: "1 時間", sixHours: "6 時間", oneDay: "24 時間", sevenDays: "7 日",
   cancel: "キャンセル", save: "Secret を保存", confirmRotate: "ローテーション", confirmGrant: "許可を発行", confirmRevoke: "失効",
-  working: "処理中…", close: "閉じる", collapse: "折りたたむ", invalidForm: "入力内容を確認してください。", mutationFailed: "操作に失敗しました。更新して再試行してください。",
+  working: "処理中…", close: "閉じる", collapse: "折りたたむ", invalidSecretName: "名前を入力してください。前後の空白、< >、制御文字は使用できません。", invalidSecretValue: "シークレット値を入力してください（48 KB 以内）。", invalidForm: "入力内容を確認してください。", mutationFailed: "操作に失敗しました。更新して再試行してください。",
   forbidden: "この操作を行う権限がありません。", conflict: "Secret が変更されました。更新して再試行してください。", rateLimited: "リクエストが多すぎます。しばらく待って再試行してください。",
 };

@@ -91,7 +91,7 @@ export const enUS = {
   working: "Working…",
   close: "Close",
   collapse: "Collapse",
-  invalidForm: "Review the highlighted fields.",
+  invalidSecretName: "Enter a name without leading or trailing spaces, markup characters, or control characters.", invalidSecretValue: "Enter a secret value (up to 48 KB).", invalidForm: "Review the highlighted fields.",
   mutationFailed: "The operation failed. Refresh and try again.",
   forbidden: "You no longer have permission for this operation.",
   conflict: "The secret changed. Refresh before trying again.",
