@@ -445,3 +445,26 @@ func (serviceIDGenerator) NewID(prefix string) (string, error) { return prefix +
 type serviceClock struct{}
 
 func (serviceClock) Now() time.Time { return serviceTestNow }
+
+func TestControlDiscoveryUseWithoutWorkspace(t *testing.T) {
+	p := validApplicationPrincipal()
+	p.ApplicationKey = domain.ControlApplication
+	p.Subject = "service:" + p.ApplicationKey
+	app := newServiceTestApplication(t, &serviceVerifierStub{principal: p}, []byte("discovery-pat-example"))
+	grant := &app.capabilities.record.Grant
+	grant.ApplicationKey = p.ApplicationKey
+	grant.Purpose = domain.GitDiscoveryPurpose
+	grant.RouteKey = grant.ConnectionKey
+	grant.ConnectionRevision = "sha256:" + strings.Repeat("a", 64)
+	grant.RouteRevision = grant.ConnectionRevision
+	app.capabilities.record.Record.Metadata.Kind = "bearer_token"
+	body, _ := json.Marshal(map[string]string{"user_id": "user-a", "grant_id": grant.GrantID, "secret_id": grant.SecretID,
+		"route_key": grant.RouteKey, "connection_key": grant.ConnectionKey, "route_revision": grant.RouteRevision, "connection_revision": grant.ConnectionRevision, "purpose": grant.Purpose})
+	r := performServiceUse(app.handler, string(body), func(*http.Request) {})
+	if r.Code != 200 || r.Body.String() != "discovery-pat-example" {
+		t.Fatal(r.Code)
+	}
+	if r := performServiceUse(app.handler, validUseBody(), func(*http.Request) {}); r.Code != 403 {
+		t.Fatal(r.Code)
+	}
+}

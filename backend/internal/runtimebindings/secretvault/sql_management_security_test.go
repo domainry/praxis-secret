@@ -86,8 +86,8 @@ func TestManagementSecurityInsertBindsCompleteLowSensitivityEventAcrossDialects(
 	}
 }
 
-func TestSQLManagementRateLimiterScopesAndSerializesRequests(t *testing.T) {
-	_, repository := newSQLiteService(t)
+func TestPostgresManagementRateLimiterScopesAndSerializesRequests(t *testing.T) {
+	_, repository := newPostgresGrantService(t)
 	request := validManagementRateLimitRequest("tenant-a", "user-a", "tenant_secret.create")
 	request.MaximumRequests = 2
 	for attempt := 0; attempt < 2; attempt++ {
@@ -146,9 +146,11 @@ func TestSQLManagementRateLimiterScopesAndSerializesRequests(t *testing.T) {
 	if allowed != 3 || limited != contenders-3 {
 		t.Fatalf("allowed=%d limited=%d", allowed, limited)
 	}
-	assertSQLiteColumnsExclude(t, repository, managementRateLimitTable, []string{
-		"token", "secret", "credential", "body", "origin", "cookie", "ip", "email",
-	})
+	var sensitive int
+	if err := repository.database.QueryRowContext(t.Context(), `SELECT count(*) FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = $1 AND column_name ~ '(token|secret|credential|body|origin|cookie|ip|email)'`, managementRateLimitTable).Scan(&sensitive); err != nil || sensitive != 0 {
+		t.Fatalf("sensitive columns=%d err=%v", sensitive, err)
+	}
 }
 
 func TestManagementRateLimitQueriesBindCompleteScopeAcrossDialects(t *testing.T) {

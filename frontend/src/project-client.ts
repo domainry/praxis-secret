@@ -3,7 +3,12 @@ import { secretAudience, type PraxisSecretHost, type SecretScope } from "./contr
 export type SecretStatus = "active" | "revoked";
 export type GrantStatus = "pending_activation" | "active" | "expired" | "revoked";
 
+export interface Impact {
+ count:number;expiring:number;failed:number;stale:number;nextExpiry?:string;
+ examples:Array<{purpose:string;connection:string;route:string}>
+}
 export interface SecretMetadata {
+  impact?:Impact;
   secretId: string;
   ownerType: "user" | "tenant";
   name: string;
@@ -16,6 +21,8 @@ export interface SecretMetadata {
 }
 
 export interface UseGrant {
+  autoRenew?: boolean;
+  renewalFailed?: boolean;
   grantId: string;
   revision: number;
   secretId: string;
@@ -33,7 +40,7 @@ export interface UseGrant {
 
 export interface CursorPage<T> { items: T[]; nextCursor?: string }
 export interface CreateSecretInput { name: string; kind: string; secretValue: string }
-export interface RotateSecretInput { secretId: string; expectedVersion: number; secretValue: string }
+export interface RotateSecretInput { renewManaged?:string[]; secretId: string; expectedVersion: number; secretValue: string }
 export interface RevokeSecretInput { secretId: string; expectedVersion: number; reason: string }
 export interface IssueGrantInput {
   secretId: string;
@@ -98,6 +105,7 @@ export async function rotateSecret(
   assertIdentifier(input.secretId);
   const result = await write(host, `${collection(scope)}/${encodeURIComponent(input.secretId)}/rotate`, {
     secret_value: encodeBase64(input.secretValue),
+    ...(input.renewManaged?.length?{renew_managed:input.renewManaged}:{}),
   }, signal, input.expectedVersion);
   const value = parseSecret(result.value, scope);
   if (value.version !== result.revision) invalidResponse();
@@ -212,7 +220,18 @@ export function parseSecretPage(value: unknown, scope: SecretScope): CursorPage<
       !Array.isArray(value.items) || value.items.length > 100 ||
       ("next_cursor" in value && (typeof value.next_cursor !== "string" || !cursorPattern.test(value.next_cursor)))) invalidResponse();
   return {
-    items: value.items.map((item) => parseSecret(item, scope)),
+    items: value.items.map(item=>{
+      if(!isRecord(item)||!("impact" in item))return parseSecret(item,scope)
+      const {impact,...raw}=item
+      if(!isRecord(impact)||!exactKeys(impact,["count","expiring","failed","stale","examples",...("next_expiry" in impact?["next_expiry"]:[])])||
+        !positiveInteger(impact.count)||![impact.expiring,impact.failed,impact.stale].every(n=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0&&n<=Number(impact.count))||
+        ("next_expiry" in impact&&!validInstant(impact.next_expiry))||!Array.isArray(impact.examples)||impact.examples.length>3)invalidResponse()
+      const examples=impact.examples.map(e=>{
+        if(!isRecord(e)||!exactKeys(e,["purpose","connection","route"])||!validIdentifier(e.purpose)||!validIdentifier(e.connection)||!validIdentifier(e.route))invalidResponse()
+        return {purpose:e.purpose,connection:e.connection,route:e.route}
+      })
+      return {...parseSecret(raw,scope),impact:{count:impact.count,expiring:Number(impact.expiring),failed:Number(impact.failed),stale:Number(impact.stale),nextExpiry:impact.next_expiry as string|undefined,examples}}
+    }),
     ...(typeof value.next_cursor === "string" ? { nextCursor: value.next_cursor } : {}),
   };
 }
@@ -241,14 +260,14 @@ export function parseGrantPage(value: unknown, secretId: string): CursorPage<Use
 
 function parseGrant(value: unknown, secretId: string): UseGrant {
   if (!isRecord(value)) invalidResponse();
-  const keys = ["grant_id", "revision", "secret_id", "secret_version", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "issued_at", "expires_at", ...(value.status === "revoked" ? ["revoked_at"] : [])];
-  if (!exactKeys(value, keys) || !validIdentifier(value.grant_id) || !positiveInteger(value.revision) || value.secret_id !== secretId || !positiveInteger(value.secret_version) ||
+  const keys = [...("renewal_failed" in value ? ["renewal_failed"] : []), ...("auto_renew" in value ? ["auto_renew"] : []), "grant_id", "revision", "secret_id", "secret_version", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "status", "issued_at", "expires_at", ...(value.status === "revoked" ? ["revoked_at"] : [])];
+  if (("renewal_failed" in value && typeof value.renewal_failed !== "boolean") || ("auto_renew" in value && typeof value.auto_renew !== "boolean") || !exactKeys(value, keys) || !validIdentifier(value.grant_id) || !positiveInteger(value.revision) || value.secret_id !== secretId || !positiveInteger(value.secret_version) ||
       ![value.route_key, value.route_revision, value.connection_key, value.connection_revision, value.purpose].every(validIdentifier) ||
       !["pending_activation", "active", "expired", "revoked"].includes(String(value.status)) ||
       !validInstant(value.issued_at) || !validInstant(value.expires_at) ||
       (value.status === "revoked" && !validInstant(value.revoked_at))) invalidResponse();
   return {
-    grantId: value.grant_id as string, revision: value.revision as number, secretId, secretVersion: value.secret_version as number,
+    autoRenew: value.auto_renew === true, renewalFailed: value.renewal_failed === true, grantId: value.grant_id as string, revision: value.revision as number, secretId, secretVersion: value.secret_version as number,
     routeKey: value.route_key as string, routeRevision: value.route_revision as string,
     connectionKey: value.connection_key as string, connectionRevision: value.connection_revision as string,
     purpose: value.purpose as string, status: value.status as GrantStatus,
@@ -277,7 +296,7 @@ async function responseJSON(response: Response): Promise<unknown> {
   if (!response.ok) throw await failureFrom(response);
   const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (type !== "application/json") invalidResponse();
-  const text = await readLimitedText(response, 128 * 1024);
+  const text = await readLimitedText(response, 512 * 1024);
   try { return JSON.parse(text) as unknown; } catch { invalidResponse(); }
 }
 
@@ -325,3 +344,18 @@ function positiveInteger(value: unknown): value is number { return typeof value 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function exactKeys(value: Record<string, unknown>, expected: string[]): boolean { const actual = Object.keys(value).sort(); return actual.length === expected.length && actual.every((key, index) => key === [...expected].sort()[index]); }
 function invalidResponse(): never { throw new ApiFailure(502, "invalid_response"); }
+
+export async function allGrants(host:PraxisSecretHost,scope:SecretScope,id:string,signal:AbortSignal){
+ const items:UseGrant[]=[]
+ const seen=new Set<string>()
+ let cursor:string|undefined
+ do{
+ signal.throwIfAborted()
+ const page=await listUseGrants(host,scope,id,cursor,signal)
+ items.push(...page.items)
+ cursor=page.nextCursor
+ if(cursor&&seen.has(cursor))invalidResponse()
+ if(cursor)seen.add(cursor)
+ }while(cursor)
+ return {items}
+}

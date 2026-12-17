@@ -1,13 +1,14 @@
+import {provideChoices} from "./choices";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { assertHost, secretCapabilities, type MountedPraxisSecretModule, type PraxisSecretHost, type SecretScope } from "./contracts";
 import { SecretPage } from "./SecretPage";
 import styles from "./styles.css?inline";
 
-const styleMarker = "praxis-secret-module-v0.2.8";
+const styleMarker = "praxis-secret-module-v0.2.13";
 let mountCount = 0;
 type Mount = (container: HTMLElement, host: PraxisSecretHost) => MountedPraxisSecretModule;
-type SourceModuleRegistration = { moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
+type SourceModuleRegistration = { provideChoices: typeof provideChoices; moduleKey: string; ownerService: string; version: string; exports: Record<string, Mount> };
 
 declare global { interface Window { __PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?: { register(value: SourceModuleRegistration): void } } }
 
@@ -25,5 +26,5 @@ export function mountPraxisSecretOwnModule(container: HTMLElement, host: PraxisS
 export function mountPraxisSecretTenantModule(container: HTMLElement, host: PraxisSecretHost): MountedPraxisSecretModule { return mount(container, host, "tenant"); }
 function ensureStyles() { if (document.querySelector(`style[data-praxis-module="${styleMarker}"]`)) return; const element = document.createElement("style"); element.dataset.praxisModule = styleMarker; element.textContent = styles; document.head.append(element); }
 
-window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({ moduleKey: "praxis-secret", ownerService: "praxis-secret", version: "0.2.8", exports: { mountPraxisSecretOwnModule, mountPraxisSecretTenantModule } });
+window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({ provideChoices, moduleKey: "praxis-secret", ownerService: "praxis-secret", version: "0.2.13", exports: { mountPraxisSecretOwnModule, mountPraxisSecretTenantModule } });
 export type { MountedPraxisSecretModule, PraxisSecretHost } from "./contracts";

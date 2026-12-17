@@ -33,7 +33,7 @@ type testClock struct{ now time.Time }
 
 func (clock testClock) Now() time.Time { return clock.now }
 
-type sqliteApplication struct {
+type vaultTestApplication struct {
 	repository    *SQLRepository
 	capabilities  *sqliteCapabilities
 	protector     *EnvelopeProtector
@@ -42,7 +42,7 @@ type sqliteApplication struct {
 	clock         testClock
 }
 
-func (application *sqliteApplication) handlerCapabilities() *sqliteCapabilities {
+func (application *vaultTestApplication) handlerCapabilities() *sqliteCapabilities {
 	if application.capabilities == nil {
 		application.capabilities = &sqliteCapabilities{
 			SQLRepository: application.repository, protector: application.protector,
@@ -80,16 +80,16 @@ func (capabilities *sqliteCapabilities) Now() time.Time { return capabilities.cl
 
 func (*sqliteCapabilities) Authorize(context.Context, domain.UseScope) error { return nil }
 
-func (application *sqliteApplication) Create(ctx context.Context, command handlers.CreateCommand) (domain.Metadata, bool, error) {
+func (application *vaultTestApplication) Create(ctx context.Context, command handlers.CreateCommand) (domain.Metadata, bool, error) {
 	return handlers.Create(ctx, application.handlerCapabilities(), command)
 }
 
-func (application *sqliteApplication) List(ctx context.Context, principal domain.Principal) ([]domain.Metadata, error) {
+func (application *vaultTestApplication) List(ctx context.Context, principal domain.Principal) ([]domain.Metadata, error) {
 	page, err := handlers.List(ctx, application.handlerCapabilities(), principal, handlers.MetadataPageRequest{})
 	return page.Items, err
 }
 
-func (application *sqliteApplication) ListPage(
+func (application *vaultTestApplication) ListPage(
 	ctx context.Context,
 	principal domain.Principal,
 	request handlers.MetadataPageRequest,
@@ -97,7 +97,7 @@ func (application *sqliteApplication) ListPage(
 	return handlers.List(ctx, application.handlerCapabilities(), principal, request)
 }
 
-func (application *sqliteApplication) Use(ctx context.Context, command handlers.UseCommand) (domain.SecretValue, error) {
+func (application *vaultTestApplication) Use(ctx context.Context, command handlers.UseCommand) (domain.SecretValue, error) {
 	if command.UserID == "" {
 		command.UserID = "user-a"
 		command.RuntimeID = "runtime-a"
@@ -106,11 +106,11 @@ func (application *sqliteApplication) Use(ctx context.Context, command handlers.
 	return handlers.Use(ctx, application.handlerCapabilities(), command)
 }
 
-func (application *sqliteApplication) IssueUseGrant(ctx context.Context, command handlers.IssueUseGrantCommand) (domain.PendingUseGrant, bool, error) {
+func (application *vaultTestApplication) IssueUseGrant(ctx context.Context, command handlers.IssueUseGrantCommand) (domain.PendingUseGrant, bool, error) {
 	return handlers.IssueUseGrant(ctx, application.handlerCapabilities(), command)
 }
 
-func (application *sqliteApplication) ListUseGrants(
+func (application *vaultTestApplication) ListUseGrants(
 	ctx context.Context,
 	principal domain.Principal,
 	secretID string,
@@ -119,19 +119,19 @@ func (application *sqliteApplication) ListUseGrants(
 	return handlers.ListUseGrants(ctx, application.handlerCapabilities(), principal, secretID, request)
 }
 
-func (application *sqliteApplication) RevokeUseGrant(ctx context.Context, command handlers.RevokeUseGrantCommand) (domain.UseGrantRevocation, bool, error) {
+func (application *vaultTestApplication) RevokeUseGrant(ctx context.Context, command handlers.RevokeUseGrantCommand) (domain.UseGrantRevocation, bool, error) {
 	return handlers.RevokeUseGrant(ctx, application.handlerCapabilities(), command)
 }
 
-func (application *sqliteApplication) Rotate(ctx context.Context, command handlers.RotateCommand) (domain.Metadata, bool, error) {
+func (application *vaultTestApplication) Rotate(ctx context.Context, command handlers.RotateCommand) (domain.Metadata, bool, error) {
 	return handlers.Rotate(ctx, application.handlerCapabilities(), command)
 }
 
-func (application *sqliteApplication) Revoke(ctx context.Context, command handlers.RevokeCommand) (domain.Metadata, bool, error) {
+func (application *vaultTestApplication) Revoke(ctx context.Context, command handlers.RevokeCommand) (domain.Metadata, bool, error) {
 	return handlers.Revoke(ctx, application.handlerCapabilities(), command)
 }
 
-func newSQLiteService(t *testing.T) (*sqliteApplication, *SQLRepository) {
+func newSQLiteService(t *testing.T) (*vaultTestApplication, *SQLRepository) {
 	t.Helper()
 	host, err := databasehost.Open(t.Context(), databasehost.Config{
 		Driver: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "praxis.db"),
@@ -170,7 +170,7 @@ func newSQLiteService(t *testing.T) (*sqliteApplication, *SQLRepository) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	application := &sqliteApplication{
+	application := &vaultTestApplication{
 		repository: repository, protector: protector,
 		fingerprinter: fingerprinter, ids: &testIDs{},
 		clock: testClock{now: time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)},
@@ -198,7 +198,7 @@ func testGateway(tenantID string) domain.Principal {
 	}
 }
 
-func createSecret(t *testing.T, service *sqliteApplication, principal domain.Principal, key, plaintext string) domain.Metadata {
+func createSecret(t *testing.T, service *vaultTestApplication, principal domain.Principal, key, plaintext string) domain.Metadata {
 	t.Helper()
 	value, err := domain.NewSecretValue([]byte(plaintext))
 	if err != nil {
@@ -477,7 +477,7 @@ func (store *testExternalValueStore) counts() (int, int) {
 	return len(store.values), store.deleteCalls
 }
 
-func newExternalSQLiteService(t *testing.T, applyCommit bool) (*sqliteApplication, *SQLRepository, *testExternalValueStore) {
+func newExternalSQLiteService(t *testing.T, applyCommit bool) (*vaultTestApplication, *SQLRepository, *testExternalValueStore) {
 	t.Helper()
 	host, err := databasehost.Open(t.Context(), databasehost.Config{
 		Driver: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "praxis.db"),
@@ -511,7 +511,7 @@ func newExternalSQLiteService(t *testing.T, applyCommit bool) (*sqliteApplicatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sqliteApplication{
+	return &vaultTestApplication{
 		repository: repository, protector: protector, fingerprinter: fingerprinter, ids: &testIDs{},
 		clock: testClock{now: time.Date(2026, 12, 8, 16, 0, 0, 0, time.UTC)},
 	}, repository, store

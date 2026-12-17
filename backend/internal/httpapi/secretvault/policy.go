@@ -98,19 +98,27 @@ func managementFields(id string, bodyLimit uint64) []protocol.ManagementFieldPol
 		}
 	}
 	switch {
-	case strings.HasSuffix(id, ".create"):
+	case id == "user_secret.create":
 		return []protocol.ManagementFieldPolicy{
 			field("/name", protocol.ManagementContentPlainText, 1, 160),
 			field("/kind", protocol.ManagementContentOpaqueID, 1, 64),
 			field("/secret_value", protocol.ManagementContentSecret, 1, bodyLimit),
 		}
+	case id == "tenant_secret.create":
+		return []protocol.ManagementFieldPolicy{
+			field("/name", protocol.ManagementContentPlainText, 1, 160),
+			field("/kind", protocol.ManagementContentOpaqueID, 1, 64),
+			field("/secret_value", protocol.ManagementContentSecret, 0, bodyLimit),
+			field("/github_code", protocol.ManagementContentSecret, 0, 128),
+			field("/github_verifier", protocol.ManagementContentSecret, 0, 43),
+		}
 	case strings.HasSuffix(id, ".rotate"):
-		return []protocol.ManagementFieldPolicy{field("/secret_value", protocol.ManagementContentSecret, 1, bodyLimit)}
+		return []protocol.ManagementFieldPolicy{field("/secret_value", protocol.ManagementContentSecret, 1, bodyLimit), field("/renew_managed/*", protocol.ManagementContentOpaqueID, 0, 191)}
 	case strings.HasSuffix(id, ".grant_revoke"), strings.HasSuffix(id, ".revoke"):
 		return []protocol.ManagementFieldPolicy{field("/reason", protocol.ManagementContentPlainText, 1, 256)}
 	case strings.HasSuffix(id, ".grant"):
 		purpose := field("/purpose", protocol.ManagementContentEnum, 1, 64)
-		purpose.AllowedValues = []string{domain.GitRepositoryPurpose, domain.NativeModelPurpose}
+		purpose.AllowedValues = []string{domain.ModelDiscoveryPurpose, domain.GitDiscoveryPurpose, domain.GitRepositoryPurpose, domain.NativeModelPurpose}
 		return []protocol.ManagementFieldPolicy{
 			field("/route_key", protocol.ManagementContentOpaqueID, 1, 191),
 			field("/route_revision", protocol.ManagementContentOpaqueID, 1, 191),

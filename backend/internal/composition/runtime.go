@@ -144,6 +144,7 @@ func Run(options Options) error {
 		return err
 	}
 	managementHandler, err := secrethttp.NewManagement(secrethttp.ManagementDependencies{
+		GitHub:        secrethttp.GitHubApp{ClientID: options.GitHubClientID, ClientSecret: options.GitHubClientSecret},
 		Authenticator: identity.Authenticator(), Authorization: identity.Authorization(),
 		Operations: managementOperations{capabilities: capabilities}, Clock: clock,
 		Auditor: repository, RateLimiter: repository, AllowedOrigins: allowedOrigins, Development: identityConfig.Development,

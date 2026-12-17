@@ -1,4 +1,6 @@
 export const enUS = {
+  renewalFailed: "Grant renewal failed. Check the connection revision, workspace permissions and linked secret.",
+  expiresSoon: "Expiring soon", managedRenewal: "Renew on use", awaitingRenewal: "Awaiting authorized use",
   "kindBearer": "Bearer token",
   "kindGeneric": "Generic credential",
   filterReset: "Clear filters",
@@ -61,7 +63,7 @@ export const enUS = {
   createTitle: "Add a secret",
   createDescription: "The value is sent once and is not displayed after saving.",
   rotateTitle: "Rotate secret",
-  rotateDescription: "Replace the stored value and invalidate grants bound to the older version.",
+  rotateDescription: "Review affected grants. Managed grants can follow the new version. Reissue manual grants.",
   grantTitle: "Issue a use grant",
   grantDescription: "Authorize one exact model route and connection revision for a limited time.",
   revokeSecretTitle: "Revoke this secret?",

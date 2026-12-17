@@ -1,3 +1,4 @@
+import { Checkbox } from "./components/ui";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { KeyRound, LockKeyhole, Plus, RotateCw, Search, ShieldCheck, Trash2 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -6,7 +7,7 @@ import {
   createSecret,
   issueUseGrant,
   listSecrets,
-  listUseGrants,
+  allGrants,
   revokeSecret,
   revokeUseGrant,
   rotateSecret,
@@ -61,10 +62,10 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
     revoked: state.value?.items.filter((item) => item.status === "revoked").length ?? 0,
   }), [state.value?.items]);
   const columns = useMemo<Array<ColumnDef<SecretMetadata>>>(() => [
-    { id: "name", header: t.text("name"), cell: ({ row }) => <span className="ps-primary-cell"><strong>{row.original.name}</strong><small title={row.original.secretId}>{row.original.secretId}</small></span> },
+    { id: "name", header: t.text("name"), cell: ({ row }) => <span className="ps-primary-cell"><strong>{row.original.name}</strong></span> },
+    {id:"impact",header:t.locale==="zh-CN"?"使用位置":"Consumers and grants",cell:({row})=><ImpactCell item={row.original} t={t}/>},
     { id: "kind", header: t.text("kind"), cell: ({ row }) => kindLabel(row.original.kind, t) },
     { id: "status", header: t.text("status"), cell: ({ row }) => <StatusBadge status={row.original.status} t={t} /> },
-    { id: "version", header: t.text("version"), cell: ({ row }) => `v${row.original.version}` },
     { id: "rotated", header: t.text("rotated"), cell: ({ row }) => <time dateTime={row.original.lastRotatedAt}>{t.dateTime(row.original.lastRotatedAt)}</time> },
     {
       id: "actions",
@@ -110,7 +111,7 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
   return <main className="ps-page">
     <header className="ps-page-header">
       <div className="praxis-title">
-        <h1>{t.text(scope === "own" ? "ownTitle" : "tenantTitle")}</h1>
+        <h1>{scope === "own" ? t.text("ownTitle") : host.keyManagement?.title ?? t.text("tenantTitle")}</h1>
         <praxis-tip
           label={t.text(scope === "own" ? "ownTitle" : "tenantTitle")}
           text={[t.text(scope === "own" ? "ownBoundaryTitle" : "tenantBoundaryTitle"), t.text(scope === "own" ? "ownDescription" : "tenantDescription")].filter(Boolean).join("：")}
@@ -118,6 +119,7 @@ export function SecretPage({ host, scope }: { host: PraxisSecretHost; scope: Sec
       </div>
       <Button variant="primary" onClick={() => setDialog("create")}><Plus aria-hidden="true" size={16} />{t.text("addSecret")}</Button>
     </header>
+    {scope === "tenant" && host.keyManagement && <div ref={host.keyManagement.tabs} />}
 
     {state.value && <section className="ps-summary" aria-label={t.text("status")}>
       <SummaryFact label={t.text("totalSecrets")} value={counts.total} icon={<KeyRound aria-hidden="true" size={18} />} />
@@ -159,7 +161,11 @@ function SecretDrawer({ value, host, scope, t, onClose, onRotate, onGrant, onRev
     {value ? <>
       <div className="ps-detail-actions"><Button onClick={onRotate} disabled={value.status !== "active"}><RotateCw aria-hidden="true" size={15} />{t.text("rotate")}</Button><Button variant="danger" onClick={onRevoke} disabled={value.status !== "active"}><Trash2 aria-hidden="true" size={15} />{t.text("revokeSecret")}</Button></div>
       <div className="ps-security-note"><LockKeyhole aria-hidden="true" size={17} /><span>{t.text("securityNote")}</span></div>
-      <DetailGrid values={[[t.text("secretId"), value.secretId], [t.text("kind"), kindLabel(value.kind, t)], [t.text("status"), t.text(value.status)], [t.text("version"), `v${value.version}`], [t.text("created"), t.dateTime(value.createdAt)], [t.text("updated"), t.dateTime(value.updatedAt)], [t.text("rotated"), t.dateTime(value.lastRotatedAt)]]} />
+      <DetailGrid values={[[t.text("kind"), kindLabel(value.kind, t)], [t.text("status"), t.text(value.status)], [t.text("created"), t.dateTime(value.createdAt)], [t.text("updated"), t.dateTime(value.updatedAt)], [t.text("rotated"), t.dateTime(value.lastRotatedAt)]]} />
+      <details>
+        <summary style={{cursor:"pointer"}}>{t.locale==="zh-CN"?"技术详情":t.locale==="ja-JP"?"技術情報":"Technical details"}</summary>
+        <DetailGrid values={[[t.text("secretId"), value.secretId], [t.text("version"), "v"+value.version]]} />
+      </details>
       <GrantPanel secret={value} host={host} scope={scope} t={t} onIssue={onGrant} />
     </> : null}
   </InspectorPane>;
@@ -172,7 +178,7 @@ function GrantPanel({ secret, host, scope, t, onIssue }: { secret: SecretMetadat
   useEffect(() => {
     const controller = new AbortController();
     setState((current) => ({ ...current, loading: true, error: undefined }));
-    listUseGrants(host, scope, secret.secretId, undefined, controller.signal).then((value) => setState({ loading: false, value }), (error: unknown) => { if (!controller.signal.aborted) setState({ loading: false, error: asFailure(error) }); });
+    allGrants(host,scope,secret.secretId,controller.signal).then((value) => setState({ loading: false, value }), (error: unknown) => { if (!controller.signal.aborted) setState({ loading: false, error: asFailure(error) }); });
     return () => controller.abort();
   }, [host, scope, secret.secretId, attempt]);
   return <section className="ps-grants"><div className="ps-section-heading"><div><h2>{t.text("grants")}</h2><span>{state.value?.items.length ?? 0}</span></div><Button variant="primary" onClick={onIssue} disabled={secret.status !== "active"}><Plus aria-hidden="true" size={15} />{t.text("issueGrant")}</Button></div>
@@ -181,8 +187,11 @@ function GrantPanel({ secret, host, scope, t, onIssue }: { secret: SecretMetadat
     {!state.loading && state.value?.items.length === 0 ? <p className="ps-state">{t.text("noGrants")}</p> : null}
     <div className="ps-grant-list">{state.value?.items.map((grant) => {
       const msLeft = Date.parse(grant.expiresAt) - Date.now();
-      const expiringSoon = grant.status === "active" && Number.isFinite(msLeft) && msLeft > 0 && msLeft < 6 * 3600 * 1000;
-      return <article key={grant.grantId} className="ps-grant-card"><div><strong>{grant.routeKey}</strong><div style={{ display: "flex", gap: "6px", alignItems: "center" }}>{expiringSoon ? <Badge tone="warning">即将到期</Badge> : null}<Badge tone={grantTone(grant.status)}>{t.text(grant.status)}</Badge></div></div><dl><dt>{t.text("connection")}</dt><dd>{grant.connectionKey}</dd><dt>{t.text("expires")}</dt><dd>{t.dateTime(grant.expiresAt)}</dd></dl><Button variant="ghost" disabled={grant.status === "revoked" || grant.status === "expired"} onClick={() => setRevoke(grant)}>{t.text("revokeGrant")}</Button></article>;
+      const managed = grant.autoRenew && grant.status !== "revoked";
+      const expiringSoon = !managed && grant.status !== "revoked" && Number.isFinite(msLeft) && msLeft > 0 && msLeft <= 6 * 3600 * 1000;
+      return <article key={grant.grantId} className="ps-grant-card"><div><strong>{grant.routeKey}</strong> <ConsumerLink purpose={grant.purpose} connection={grant.connectionKey}/>
+        {managed && grant.renewalFailed ? <p role="alert">{t.text("renewalFailed")}</p> : null}<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>{expiringSoon ? <Badge tone="warning">{t.text("expiresSoon")}</Badge> : null}{managed && <Badge tone="neutral">{t.text("managedRenewal")}</Badge>}
+        <Badge tone={grantTone(grant.status)}>{managed && !grant.renewalFailed && grant.status === "expired" ? t.text("awaitingRenewal") : t.text(grant.status)}</Badge></div></div><dl><dt>{t.text("connection")}</dt><dd>{grant.connectionKey}</dd><dt>{t.text("expires")}</dt><dd>{t.dateTime(grant.expiresAt)}</dd></dl><Button variant="ghost" disabled={grant.status === "revoked" || (!managed && grant.status === "expired")} onClick={() => setRevoke(grant)}>{t.text("revokeGrant")}</Button></article>;
     })}</div>
     <RevokeGrantDialog target={revoke} host={host} scope={scope} t={t} onOpenChange={(open) => { if (!open) setRevoke(undefined); }} onComplete={() => { setRevoke(undefined); setAttempt((value) => value + 1); }} />
   </section>;
@@ -196,11 +205,91 @@ function CreateDialog({ open, host, scope, t, onOpenChange, onComplete }: { open
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("createTitle")} description={t.text("createDescription")} closeLabel={t.text("close")}><form className="ps-form" onSubmit={submit}><Field label={t.text("name")}><Input value={name} onChange={(event) => setName(event.target.value)} maxLength={160} required autoFocus /></Field><Field label={t.text("kind")}><Select value={kind} onChange={(event) => setKind(event.target.value)}><SelectOption value="provider_api_key">{kindLabel("provider_api_key", t)}</SelectOption><SelectOption value="bearer_token">{kindLabel("bearer_token", t)}</SelectOption><SelectOption value="generic_credential">{kindLabel("generic_credential", t)}</SelectOption></Select></Field><SecretValueField value={secretValue} setValue={setSecretValue} t={t} /> <MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("save")} onCancel={() => onOpenChange(false)} /></form></DialogContent></Dialog>;
 }
 
-function RotateDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
-  const [secretValue, setSecretValue] = useState(""); const mutation = useMutation();
-  useEffect(() => { if (!target) { setSecretValue(""); mutation.reset(); } }, [target]);
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || !validValue(secretValue)) { mutation.markInvalid(); return; } await mutation.run(() => rotateSecret(host, scope, { secretId: target.secretId, expectedVersion: target.version, secretValue }), onComplete); setSecretValue(""); }
-  return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("rotateTitle")} description={t.text("rotateDescription")} closeLabel={t.text("close")}><form className="ps-form" onSubmit={submit}><SecretValueField value={secretValue} setValue={setSecretValue} t={t} autoFocus /><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmRotate")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
+function RotateDialog({target,host,scope,t,onOpenChange,onComplete}:{target?:SecretMetadata;host:PraxisSecretHost;scope:SecretScope;t:Translator;onOpenChange(open:boolean):void;onComplete(value:SecretMetadata):void}){
+ return target?<Rotation key={target.secretId} target={target} host={host} scope={scope} t={t} cancel={()=>onOpenChange(false)} complete={onComplete}/>:null
+}
+
+function Rotation({target,host,scope,t,cancel,complete}:{target:SecretMetadata;host:PraxisSecretHost;scope:SecretScope;t:Translator;cancel():void;complete(value:SecretMetadata):void}){
+ const [value,setValue]=useState("")
+ const [review,setReview]=useState<UseGrant[]>()
+ const [failure,setFailure]=useState(false)
+ const [attempt,retry]=useState(0)
+ const [approved,approve]=useState(false)
+ const [saved,setSaved]=useState<SecretMetadata>()
+ const [results,report]=useState<string[]>([])
+ const [checking,setChecking]=useState(false)
+ const mutation=useMutation()
+ const lifetime=useRef<AbortController|undefined>(undefined)
+ useEffect(()=>{
+ const ctrl=new AbortController()
+ lifetime.current=ctrl
+ setFailure(false)
+ void allGrants(host,scope,target.secretId,ctrl.signal).then(page=>{
+ if(!ctrl.signal.aborted)setReview(page.items.filter(g=>g.status!=="revoked"&&g.secretVersion===target.version&&(g.autoRenew||g.status!=="expired")))
+ }).catch(()=>{if(!ctrl.signal.aborted)setFailure(true)})
+ return ()=>ctrl.abort()
+ },[host,scope,target,attempt])
+ const managed=review?.filter(g=>g.autoRenew)??[]
+ const zh=t.locale==="zh-CN"
+ async function check(updated:SecretMetadata){
+ const signal=lifetime.current!.signal
+ setChecking(true);report([])
+ try{
+ const grants=(await allGrants(host,scope,updated.secretId,signal)).items
+ const list:string[]=[]
+ for(const grant of managed){
+ signal.throwIfAborted()
+ const current=grants.find(g=>g.grantId===grant.grantId)
+ if(!current||current.secretVersion!==updated.version||current.status==="revoked"){
+ list.push(grant.connectionKey+(zh?" · 授权已变化，请重新检查绑定。":" · Grant changed. Check the binding."))
+ continue
+ }
+ if(!["git_discovery","model_discovery"].includes(grant.purpose)){
+ list.push(grant.routeKey+" · "+grant.routeRevision+(zh?" · 已核对授权版本，未执行工作区或推理请求。":" · Grant version checked. No workspace or inference request sent."))
+ continue
+ }
+ try{
+ if(!host.verifyRotation)throw Error("permission")
+ await host.verifyRotation(grant.purpose==="git_discovery"?"git":"model",grant.connectionKey,updated.secretId,grant.grantId,signal)
+ list.push(grant.connectionKey+(zh?" · 已通过上游连接验证":" · Upstream verified"))
+ }catch(e){
+ const cause=e instanceof Error?e.message:""
+ list.push(grant.connectionKey+" · "+(zh?(cause==="permission"?"缺少连接管理权限，请联系管理员验证。":cause==="changed"?"连接已停用或绑定变化，请检查关联。":"验证失败。检查上游访问权限，用有效凭据再次轮换后重新验证。"):"Verification failed. Check binding and permissions, then rotate with a valid credential and retry."))
+ }
+ report([...list])
+ }
+ report(list)
+ }catch{if(!signal.aborted)report([zh?"授权回读失败，请重新检查。":"Grant lookup failed. Retry verification."])}
+ finally{if(!signal.aborted)setChecking(false)}
+ }
+ function close(){if(mutation.loading)return;saved?complete(saved):cancel()}
+ async function submit(event:React.FormEvent){
+ event.preventDefault()
+ if(!review||mutation.loading||saved||managed.length>512||review.length&&!approved||!validValue(value)){mutation.markInvalid();return}
+ await mutation.run(()=>rotateSecret(host,scope,{secretId:target.secretId,secretValue:value,expectedVersion:target.version,renewManaged:managed.map(g=>g.grantId).sort()}),updated=>{
+ setSaved(updated)
+ if(managed.length)void check(updated)
+ })
+ setValue("")
+ }
+ return <Dialog open onOpenChange={open=>{if(!open)close()}}><DialogContent title={t.text("rotateTitle")} description={t.text("rotateDescription")} closeLabel={t.text("close")}>
+ {!review?(failure?<p role="alert">{t.text("grantLoadFailed")} <Button onClick={()=>retry(n=>n+1)}>{t.text("retry")}</Button></p>:<p>{t.text("loading")}</p>):<>
+ <strong>{target.name} · {review.length} {zh?"项授权受影响":"affected grants"}</strong>
+ <div style={{maxHeight:"25vh",overflow:"auto",overflowWrap:"anywhere"}}>{review.map(g=><p key={g.grantId}><ConsumerLink purpose={g.purpose} connection={g.connectionKey}/> · {g.routeKey} · {g.routeRevision} · {g.autoRenew?(zh?"托管":"Managed"):(zh?"手动，需重新签发":"Manual, reissue required")}</p>)}</div>
+ {saved?<><p role="status">{zh?"已更新密钥版本":"Secret updated"} {saved.version} {checking&&t.text("loading")}</p>
+ <div style={{maxHeight:"24vh",overflow:"auto"}}>{results.map((message,i)=><p key={i}>{message}</p>)}</div>
+ <div className="ps-form-actions">
+   <Button type="button" onClick={close}>{t.text("close")}</Button>
+   {managed.length > 0 && <Button type="button" variant="primary" disabled={checking} onClick={() => void check(saved)}>{zh ? "重新验证" : "Verify again"}</Button>}
+ </div></>:<form className="ps-form" onSubmit={submit}>
+ {review.length>0&&<label><Checkbox checked={approved} onChange={e=>approve(e.target.checked)}/>{zh?"确认影响范围，延续以上托管授权。手动授权将失效，需重新签发并更新绑定。":"Confirm scope and carry managed grants forward. Reissue and rebind manual grants."}</label>}
+ {managed.length>512&&<p role="alert">{zh?"托管授权超过 512 项，请先清理不再使用的授权。":"Remove unused grants before rotating more than 512."}</p>}
+ <SecretValueField value={value} setValue={setValue} t={t} autoFocus/>
+ <MutationError mutation={mutation} t={t}/>
+ <div className="ps-form-actions"><Button type="button" disabled={mutation.loading} onClick={close}>{t.text("cancel")}</Button><Button variant="primary" type="submit" disabled={mutation.loading||managed.length>512||!!review.length&&!approved}>{t.text("confirmRotate")}</Button></div>
+ </form>}
+ </>}
+ </DialogContent></Dialog>
 }
 
 function GrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
@@ -210,8 +299,12 @@ function GrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { tar
   async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || ![fields.routeKey, fields.routeRevision, fields.connectionKey, fields.connectionRevision].every(validIdentifier)) { mutation.markInvalid(); return; } await mutation.run(() => issueUseGrant(host, scope, { secretId: target.secretId, ...fields }), onComplete); }
   return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("grantTitle")} description={t.text("grantDescription")} closeLabel={t.text("close")}><form className="ps-form ps-form-grid" onSubmit={submit}><Field label={t.text("routeKey")}><praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, custom: true, required: true, load: host.choices?.routes,
       onPick: (routeKey, item) => setFields(current => ({ ...current, routeKey, routeRevision: item?.meta?.routeRevision ?? "",
-        connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field><Field label={t.text("connectionKey")}><praxis-choice config={{ label: t.text("connectionKey"), value: fields.connectionKey, custom: true, required: true, load: host.choices?.connections,
-      onPick: (value, item) => setFields(current => ({ ...current, connectionKey: item?.meta?.connectionKey ?? value, connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field><Field label={t.text("ttl")}><Select value={fields.expiresInSeconds} onChange={(event) => update("expiresInSeconds", Number(event.target.value))}><SelectOption value={3600}>{t.text("oneHour")}</SelectOption><SelectOption value={21600}>{t.text("sixHours")}</SelectOption><SelectOption value={86400}>{t.text("oneDay")}</SelectOption></Select></Field><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmGrant")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
+        connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><Field label={t.text("connectionKey")}><praxis-choice config={{ label: t.text("connectionKey"), value: fields.connectionKey, custom: true, required: true, load: host.choices?.connections,
+      onPick: (value, item) => setFields(current => ({ ...current, connectionKey: item?.meta?.connectionKey ?? value, connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><details style={{gridColumn:"1 / -1"}} open={Boolean((fields.routeKey && !fields.routeRevision) || (fields.connectionKey && !fields.connectionRevision))}>
+        <summary style={{cursor:"pointer"}}>{t.locale==="zh-CN"?"高级设置":t.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
+        <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
+        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field>
+      </details><Field label={t.text("ttl")}><Select value={fields.expiresInSeconds} onChange={(event) => update("expiresInSeconds", Number(event.target.value))}><SelectOption value={3600}>{t.text("oneHour")}</SelectOption><SelectOption value={21600}>{t.text("sixHours")}</SelectOption><SelectOption value={86400}>{t.text("oneDay")}</SelectOption></Select></Field><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmGrant")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
 }
 
 function RevokeSecretDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(value: SecretMetadata): void }) {
@@ -219,7 +312,7 @@ function RevokeSecretDialog({ target, host, scope, t, onOpenChange, onComplete }
 }
 
 function RevokeGrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: UseGrant; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
-  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={t.text("revokeGrantDescription")} clientAction={(reason) => target ? revokeUseGrant(host, scope, { secretId: target.secretId, grantId: target.grantId, expectedRevision: target.revision, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
+  return <ReasonDialog open={Boolean(target)} title={t.text("revokeGrantTitle")} description={[target && target.routeKey+" · "+target.routeRevision, t.text("revokeGrantDescription")].filter(Boolean).join(" — ")} clientAction={(reason) => target ? revokeUseGrant(host, scope, { secretId: target.secretId, grantId: target.grantId, expectedRevision: target.revision, reason }) : Promise.reject()} t={t} onOpenChange={onOpenChange} onComplete={onComplete} />;
 }
 
 function ReasonDialog<T>({ open, title, description, clientAction, t, onOpenChange, onComplete }: { open: boolean; title: string; description: string; clientAction(reason: string): Promise<T>; t: Translator; onOpenChange(open: boolean): void; onComplete(value: T): void }) {
@@ -231,7 +324,7 @@ function ReasonDialog<T>({ open, title, description, clientAction, t, onOpenChan
 
 function useMutation() {
   const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; invalidInput?: boolean }>({ loading: false });
-  const mounted = useRef(true); useEffect(() => () => { mounted.current = false; }, []);
+  const mounted = useRef(true); useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   return {
     ...state,
     async run<T>(action: () => Promise<T>, complete: (value: T) => void) { setState({ loading: true }); try { const value = await action(); if (mounted.current) { setState({ loading: false }); complete(value); } } catch (error) { if (mounted.current) setState({ loading: false, error: asFailure(error) }); } },
@@ -265,3 +358,20 @@ function validName(value: string): boolean { return value === value.trim() && va
 function validValue(value: string): boolean { return value.length > 0 && new TextEncoder().encode(value).length <= (48 << 10); }
 function asFailure(value: unknown): ApiFailure { return value instanceof ApiFailure ? value : new ApiFailure(503, "request_failed"); }
 function failureText(error: ApiFailure, t: Translator): string { if (error.status === 403) return t.text("forbidden"); if (error.status === 409) return t.text("conflict"); if (error.status === 429) return t.text("rateLimited"); return t.text("mutationFailed"); }
+
+function ConsumerLink({purpose,connection}:{purpose:string;connection:string}){
+ const git=purpose==="git_repository"||purpose==="git_discovery"
+ return <a href={git?"#code/repositories":"#models/connections"} onClick={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>{git?"Git":"API"} · {connection}</a>
+}
+function ImpactCell({item,t}:{item:SecretMetadata;t:Translator}){
+ const v=item.impact
+ if(!v)return <>—</>
+ const zh=t.locale==="zh-CN"
+ return <div className="ps-impact">
+ <strong>{v.count} {zh?"处使用":"grants"}</strong>
+ {v.examples.map((e,i)=><div key={i}><ConsumerLink {...e}/> {e.purpose==="native_model_provider"&&<a href="#models/routes" onClick={event=>event.stopPropagation()}>{e.route}</a>}</div>)}
+ {v.expiring>0&&<span>{v.expiring} · {t.text("expiresSoon")} {v.nextExpiry&&t.dateTime(v.nextExpiry)}</span>}
+ {v.failed>0&&<span>{v.failed} · {t.text("renewalFailed")}</span>}
+ {v.stale>0&&<span>{v.stale} · {zh?"处需更新密钥":"Older version"}</span>}
+ </div>
+}

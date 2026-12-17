@@ -21,15 +21,15 @@ export async function provideChoices(host: PraxisSecretHost, kind: string, signa
   if (kind === "modelSecrets" || kind === "gitSecrets") {
     const results = await all(cursor => listSecrets(host, "tenant", cursor, signal), signal);
     return results.filter(item => item.status === "active").map(item =>
-      ({ value: item.secretId, label: item.name, detail: item.secretId + " · v" + item.version }));
+      ({ value: item.secretId, label: item.name, detail: new Date(item.lastRotatedAt).toLocaleString(host.locale) }));
   }
   if ((kind === "modelGrants" || kind === "gitGrants") && parent) {
-    const purpose = kind === "modelGrants" ? "native_model_provider" : "git_repository";
+    const purpose = kind === "modelGrants" ? "native_model_provider" : "git_discovery";
     const results = await all(cursor => listUseGrants(host, "tenant", parent, cursor, signal), signal);
-    return results.filter(item => item.purpose === purpose && (item.status === "active" || item.status === "pending_activation") &&
-      Date.parse(item.expiresAt) > Date.now()).map(item => ({
-        value: item.grantId, label: item.connectionKey + " · " + item.connectionRevision,
-        detail: item.routeKey + " · " + item.grantId,
+    return results.filter(item => item.purpose === purpose && (item.status === "active" || item.status === "pending_activation" || item.status === "expired" && item.autoRenew) &&
+      (item.autoRenew || Date.parse(item.expiresAt) > Date.now())).map(item => ({
+        value: item.grantId, label: item.connectionKey,
+        detail: item.routeKey + " · " + new Date(item.expiresAt).toLocaleString(host.locale),
         meta: { connectionKey: item.connectionKey, connectionRevision: item.connectionRevision },
       }));
   }

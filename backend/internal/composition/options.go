@@ -11,19 +11,20 @@ import (
 )
 
 type Options struct {
-	Database               databasehost.Config
-	Identity               identityclient.Config
-	ServicePrincipal       serviceprincipal.Config
-	BindHost               string
-	DataDirectory          string
-	FingerprintKeyFile     string
-	WorkloadKeyID          string
-	WorkloadPrivateKeyFile string
-	ControlEndpoint        string
-	DevelopmentControlHost string
-	ManagementOrigins      string
-	valueStore             secretValueStoreConfig
-	keyProvider            keyProviderConfig
+	GitHubClientID, GitHubClientSecret string
+	Database                           databasehost.Config
+	Identity                           identityclient.Config
+	ServicePrincipal                   serviceprincipal.Config
+	BindHost                           string
+	DataDirectory                      string
+	FingerprintKeyFile                 string
+	WorkloadKeyID                      string
+	WorkloadPrivateKeyFile             string
+	ControlEndpoint                    string
+	DevelopmentControlHost             string
+	ManagementOrigins                  string
+	valueStore                         secretValueStoreConfig
+	keyProvider                        keyProviderConfig
 }
 
 func LoadOptions() (Options, error) {
@@ -58,9 +59,10 @@ func LoadOptions() (Options, error) {
 		WorkloadPrivateKeyFile: environment("PRAXIS_SECRET_WORKLOAD_PRIVATE_KEY_FILE", ""),
 		ControlEndpoint:        environment("PRAXIS_CONTROL_SERVICE_ENDPOINT", ""),
 		DevelopmentControlHost: environment("PRAXIS_SECRET_DEVELOPMENT_CONTROL_HOST", ""),
-		ManagementOrigins:      environment("PRAXIS_SECRET_MANAGEMENT_ALLOWED_ORIGINS", ""),
-		valueStore:             valueStore,
-		keyProvider:            keyProvider,
+		GitHubClientID:         environment("PRAXIS_GITHUB_CLIENT_ID", ""), GitHubClientSecret: environment("PRAXIS_GITHUB_CLIENT_SECRET", ""),
+		ManagementOrigins: environment("PRAXIS_SECRET_MANAGEMENT_ALLOWED_ORIGINS", ""),
+		valueStore:        valueStore,
+		keyProvider:       keyProvider,
 	}, nil
 }
 

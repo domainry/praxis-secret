@@ -31,8 +31,9 @@ type MetadataPageRequest struct {
 }
 
 type MetadataPage struct {
-	Items []domain.Metadata
-	Next  *MetadataCursor
+	Review domain.GrantReview
+	Items  []domain.Metadata
+	Next   *MetadataCursor
 }
 
 type UseGrantCursor struct {
@@ -60,6 +61,7 @@ type CreateCommand struct {
 }
 
 type RotateCommand struct {
+	RenewManaged    []string
 	Principal       domain.Principal
 	SecretID        string
 	ExpectedVersion int64
@@ -76,6 +78,7 @@ type RevokeCommand struct {
 }
 
 type IssueUseGrantCommand struct {
+	AutoRenew          bool
 	Principal          domain.Principal
 	SecretID           string
 	RouteKey           string

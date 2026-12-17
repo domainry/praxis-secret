@@ -15,8 +15,10 @@ export interface BrokerRequest {
 }
 
 export interface PraxisSecretHost {
+  keyManagement?: { title: string; tabs(node: HTMLDivElement | null): void };
   choices?: Partial<Record<"routes" | "connections", import("./choice").ChoiceSource>>;
   locale: string;
+  verifyRotation?(kind:"git"|"model",connection:string,secret:string,grant:string,signal:AbortSignal):Promise<void>
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;
 }

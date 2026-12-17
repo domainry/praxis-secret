@@ -70,6 +70,7 @@ type UseGrantPage struct {
 }
 
 type Mutation struct {
+	RenewManaged   []string
 	IdempotencyKey string
 	Fingerprint    string
 	Audit          domain.AuditEvent
@@ -354,6 +355,7 @@ func ListUseGrants(
 }
 
 type RotateCommand struct {
+	RenewManaged    []string
 	Principal       domain.Principal
 	SecretID        string
 	ExpectedVersion int64
@@ -376,6 +378,18 @@ func Rotate(
 	if !domain.PositiveVersion(command.ExpectedVersion).CanIncrement() || command.Value.Validate() != nil ||
 		!domain.IdempotencyKey(command.IdempotencyKey).IsValid() {
 		return domain.Metadata{}, false, domain.ErrConflict
+	}
+	if len(command.RenewManaged) > 0 {
+		if metadata.Owner.Type != domain.OwnerTenant || len(command.RenewManaged) > 512 {
+			return domain.Metadata{}, false, domain.ErrInvalid
+		}
+		seen := map[string]bool{}
+		for _, id := range command.RenewManaged {
+			if !domain.ValidIdentifier(id) || seen[id] {
+				return domain.Metadata{}, false, domain.ErrInvalid
+			}
+			seen[id] = true
+		}
 	}
 	eventID, err := capabilities.NewID("event")
 	if err != nil {
@@ -401,12 +415,13 @@ func Rotate(
 	fingerprint, err := capabilities.Fingerprint(
 		"secret.rotate", []byte(metadata.TenantID), []byte(metadata.SecretID),
 		[]byte(command.Principal.SubjectID), []byte(command.Principal.AuthorizationRevision),
-		[]byte(strconv.FormatInt(command.ExpectedVersion, 10)), valueBytes,
+		[]byte(strconv.FormatInt(command.ExpectedVersion, 10)), []byte(strings.Join(command.RenewManaged, ",")), valueBytes,
 	)
 	if err != nil {
 		return domain.Metadata{}, false, err
 	}
 	mutation := Mutation{
+		RenewManaged:   command.RenewManaged,
 		IdempotencyKey: command.IdempotencyKey,
 		Fingerprint:    fingerprint,
 		Audit:          auditEvent(eventID, "secret.rotated", command.Principal, metadata.SecretID, metadata.Version, now),
@@ -478,6 +493,7 @@ type UseCommand struct {
 }
 
 type IssueUseGrantCommand struct {
+	AutoRenew          bool
 	Principal          domain.Principal
 	SecretID           string
 	RouteKey           string
@@ -521,7 +537,22 @@ func IssueUseGrant(
 	if !ok {
 		return domain.PendingUseGrant{}, false, domain.ErrInvalid
 	}
-	grant := domain.PendingUseGrant{
+	discoveryKind := ""
+	switch strings.TrimSpace(command.Purpose) {
+	case domain.GitDiscoveryPurpose:
+		discoveryKind = "bearer_token"
+	case domain.ModelDiscoveryPurpose:
+		discoveryKind = "provider_api_key"
+	}
+	if discoveryKind != "" && (metadata.Owner.Type != domain.OwnerTenant || metadata.Kind != discoveryKind ||
+		command.RouteKey != command.ConnectionKey || command.RouteRevision != command.ConnectionRevision ||
+		!strings.HasPrefix(command.ConnectionRevision, "sha256:") || len(command.ConnectionRevision) != 71) {
+		return domain.PendingUseGrant{}, false, domain.ErrInvalid
+	}
+	if command.AutoRenew && (metadata.Owner.Type != domain.OwnerTenant || command.TTL != domain.MaxUseGrantTTL) {
+		return domain.PendingUseGrant{}, false, domain.ErrInvalid
+	}
+	grant := domain.PendingUseGrant{AutoRenew: command.AutoRenew,
 		GrantID: grantID, Revision: 1, TenantID: metadata.TenantID, SecretID: metadata.SecretID, Owner: metadata.Owner,
 		SecretVersion: metadata.Version, ApplicationKey: applicationKey, Audience: domain.SecretAudience,
 		RouteKey: strings.TrimSpace(command.RouteKey), RouteRevision: strings.TrimSpace(command.RouteRevision),
@@ -537,7 +568,7 @@ func IssueUseGrant(
 		[]byte(command.Principal.SubjectID), []byte(command.Principal.AuthorizationRevision),
 		[]byte(grant.ApplicationKey), []byte(grant.Audience), []byte(grant.RouteKey), []byte(grant.RouteRevision), []byte(grant.ConnectionKey),
 		[]byte(grant.ConnectionRevision), []byte(grant.Purpose),
-		[]byte(strconv.FormatInt(int64(command.TTL/time.Second), 10)),
+		[]byte(strconv.FormatInt(int64(command.TTL/time.Second), 10)), []byte(strconv.FormatBool(command.AutoRenew)),
 	)
 	if err != nil {
 		return domain.PendingUseGrant{}, false, err

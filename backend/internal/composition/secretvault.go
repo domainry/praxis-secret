@@ -2,6 +2,7 @@ package composition
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
@@ -10,6 +11,8 @@ import (
 )
 
 type vaultRepository interface {
+	GrantReview(context.Context, domain.Owner, []domain.Metadata, time.Time) (domain.GrantReview, error)
+	RecordRenewalFailure(context.Context, domain.UseScope) error
 	Create(context.Context, domain.Record, handlers.Mutation) (domain.Metadata, bool, error)
 	List(context.Context, handlers.ListQuery) ([]domain.Metadata, error)
 	Metadata(context.Context, string, string) (domain.Metadata, error)
@@ -113,7 +116,11 @@ func (capabilities *secretVaultCapabilities) Now() time.Time {
 }
 
 func (capabilities *secretVaultCapabilities) Authorize(ctx context.Context, scope domain.UseScope) error {
-	return capabilities.authorizer.Authorize(ctx, scope)
+	err := capabilities.authorizer.Authorize(ctx, scope)
+	if err != nil {
+		return errors.Join(err, capabilities.repository.RecordRenewalFailure(ctx, scope))
+	}
+	return nil
 }
 
 type managementOperations struct{ capabilities *secretVaultCapabilities }
@@ -124,7 +131,22 @@ func (operations managementOperations) List(ctx context.Context, principal domai
 		handlerRequest.After = &handlers.MetadataCursor{CreatedAt: request.After.CreatedAt, SecretID: request.After.SecretID}
 	}
 	page, err := handlers.List(ctx, operations.capabilities, principal, handlerRequest)
-	result := secrethttp.MetadataPage{Items: page.Items}
+	if err != nil {
+		return secrethttp.MetadataPage{}, err
+	}
+	owner := domain.Owner{TenantID: principal.TenantID, Type: domain.OwnerTenant}
+	if !principal.Allows(domain.CapabilityManageTenant) {
+		owner.Type = domain.OwnerUser
+		owner.UserID = principal.SubjectID
+	}
+	if !owner.ManagedBy(principal) {
+		return secrethttp.MetadataPage{}, domain.ErrForbidden
+	}
+	review, err := operations.capabilities.repository.GrantReview(ctx, owner, page.Items, operations.capabilities.Now())
+	if err != nil {
+		return secrethttp.MetadataPage{}, err
+	}
+	result := secrethttp.MetadataPage{Items: page.Items, Review: review}
 	if page.Next != nil {
 		result.Next = &secrethttp.MetadataCursor{CreatedAt: page.Next.CreatedAt, SecretID: page.Next.SecretID}
 	}

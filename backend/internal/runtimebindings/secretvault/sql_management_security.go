@@ -3,6 +3,7 @@ package secretvault
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	ormdialect "github.com/domainry/domainry-orm/dialect"
@@ -12,7 +13,7 @@ import (
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
 )
 
-const maximumManagementRateLimitCASAttempts = 8
+const maximumManagementRateLimitCASAttempts = 12
 
 var errManagementRateLimitCASConflict = errors.New("management rate limit compare-and-swap conflict")
 
@@ -71,6 +72,15 @@ func (repository *SQLRepository) AllowManagementRequest(
 		if !errors.Is(err, errManagementRateLimitCASConflict) && kind != ormdriver.ErrorSerialization && kind != ormdriver.ErrorDeadlock {
 			return domain.ManagementRateLimitDecision{}, err
 		}
+		// Spread retries across transactions competing for the same bucket.
+		if attempt+1 < maximumManagementRateLimitCASAttempts {
+			delay := rand.N(time.Millisecond << min(attempt, 5))
+			select {
+			case <-ctx.Done():
+				return domain.ManagementRateLimitDecision{}, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
 	}
 	return domain.ManagementRateLimitDecision{}, errors.New("management rate limit concurrency exceeded")
 }
@@ -96,7 +106,11 @@ func (repository *SQLRepository) allowManagementRequestOnce(
 		return domain.ManagementRateLimitDecision{}, err
 	}
 	storedWindow, count, revision, err := repository.loadManagementRateLimitBucket(ctx, transaction, request)
-	if err != nil || revision < 1 || count < 0 || storedWindow.After(windowStartedAt) {
+	// Preserve the database error so the outer loop can retry serialization conflicts.
+	if err != nil {
+		return domain.ManagementRateLimitDecision{}, err
+	}
+	if revision < 1 || count < 0 || storedWindow.After(windowStartedAt) {
 		return domain.ManagementRateLimitDecision{}, errors.New("management rate limit state is invalid")
 	}
 	if storedWindow.Before(windowStartedAt) {

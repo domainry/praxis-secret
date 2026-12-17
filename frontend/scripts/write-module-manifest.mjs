@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(root, "../backend/internal/httpapi/frontendmodule/assets");
-const entry = "praxis-secret-module.v0.2.8.js";
-const moduleBasePath = "/praxis/modules/praxis-secret/0.2.8";
+const entry = "praxis-secret-module.v0.2.13.js";
+const moduleBasePath = "/praxis/modules/praxis-secret/0.2.13";
 const bytes = await readFile(resolve(output, entry));
 const source = bytes.toString("utf8");
 for (const forbidden of [
@@ -27,7 +27,7 @@ const descriptor = {
   schema: "praxis-console-source-module-v1",
   module_key: "praxis-secret",
   owner_service: "praxis-secret",
-  version: "0.2.8",
+  version: "0.2.13",
   shell_contract_version: "praxis-console-shell-v1",
   frontend_entry: `${moduleBasePath}/${entry}`,
   content_digest_sha256: digestBytes.toString("hex"),

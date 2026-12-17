@@ -96,6 +96,7 @@ func (repository *SQLRepository) baselineStatements() ([]string, error) {
 			schema.Column("last_rotated_at_ms", schema.BigInt()).NotNull(),
 		).PrimaryKey("tenant_id", "secret_id").Unique("tenant_id", "owner_type", "owner_user_id", "name"),
 		schema.NewTable(repository.renderer, useGrantTable).IfNotExists().Columns(
+			schema.Column("auto_renew", schema.Boolean()).NotNull(), schema.Column("renewal_failed", schema.Boolean()).NotNull(),
 			schema.Column("tenant_id", schema.TextKey(191)).NotNull(),
 			schema.Column("grant_id", schema.TextKey(191)).NotNull(),
 			schema.Column("secret_id", schema.TextKey(191)).NotNull(),

@@ -109,6 +109,10 @@ type controlRepositoryResponse struct {
 	WorkspaceID         string `json:"workspace_id"`
 	RepositoryBindingID string `json:"repository_binding_id"`
 	BindingRevision     string `json:"binding_revision"`
+	Access              string `json:"access"`
+	Provider            string `json:"provider"`
+	UpstreamOrigin      string `json:"upstream_origin"`
+	RepositoryPath      string `json:"repository_path"`
 	ConnectionID        string `json:"connection_id"`
 	ConnectionRevision  string `json:"connection_revision"`
 	CredentialSecretID  string `json:"credential_secret_id"`
@@ -218,6 +222,10 @@ func (client *ControlWorkspaceClient) Authorize(
 		return ErrControlWorkspace
 	}
 	switch scope.Purpose {
+	case domain.GitDiscoveryPurpose, domain.ModelDiscoveryPurpose:
+		// Discovery precedes workspace creation. The purpose determines the
+		// allowed caller and LoadForUse checks the exact origin-bound grant.
+		return nil
 	case domain.NativeModelPurpose:
 		return client.authorizeWorkspace(ctx, scope)
 	case domain.GitRepositoryPurpose:

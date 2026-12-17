@@ -209,6 +209,34 @@ func (repository *SQLRepository) Rotate(
 	if err != nil || changed != 1 {
 		return domain.Metadata{}, false, domain.ErrConflict
 	}
+	// Only explicitly reviewed tenant-managed grants can follow a rotation.
+	// Keep the activation revision, caller, purpose, expiry and scope unchanged.
+	if len(mutation.RenewManaged) > 0 {
+		m := record.Metadata
+		if m.Owner.Type != domain.OwnerTenant {
+			return domain.Metadata{}, false, domain.ErrForbidden
+		}
+		ids := make([]any, len(mutation.RenewManaged))
+		for i, id := range mutation.RenewManaged {
+			ids[i] = id
+		}
+		stmt, args, err := query.NewUpdateBuilder(repository.renderer, useGrantTable).
+			Set("secret_version", m.Version).Set("updated_at_ms", m.UpdatedAt.UnixMilli()).
+			Where(query.And(query.Equal("tenant_id", m.TenantID), query.Equal("secret_id", m.SecretID),
+				query.Equal("owner_type", string(m.Owner.Type)), query.Equal("owner_tenant_id", m.TenantID), query.Equal("owner_user_id", ""),
+				query.Equal("secret_version", expectedVersion), query.Equal("auto_renew", true), query.Equal("revoked_at_ms", int64(0)),
+				query.In("grant_id", ids...))).Build()
+		if err != nil {
+			return domain.Metadata{}, false, err
+		}
+		updated, err := transaction.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			return domain.Metadata{}, false, repository.classify(err)
+		}
+		if count, e := updated.RowsAffected(); e != nil || count != int64(len(ids)) {
+			return domain.Metadata{}, false, domain.ErrConflict
+		}
+	}
 	if err := insertAudit(ctx, transaction, repository.renderer, mutation.Audit); err != nil {
 		return domain.Metadata{}, false, err
 	}
@@ -301,6 +329,11 @@ func (repository *SQLRepository) LoadForUse(
 		}
 		kind := repository.profile.ClassifyError(err)
 		if kind != ormdriver.ErrorSerialization && kind != ormdriver.ErrorDeadlock {
+			if errors.Is(err, domain.ErrForbidden) {
+				if notifyErr := repository.RecordRenewalFailure(ctx, scope); notifyErr != nil {
+					return handlers.UseRecord{}, notifyErr
+				}
+			}
 			return handlers.UseRecord{}, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -321,6 +354,18 @@ func (repository *SQLRepository) loadForUseOnce(
 	}
 	defer transaction.Rollback(ctx)
 	grant, err := repository.loadUseGrant(ctx, transaction, scope)
+	if errors.Is(err, domain.ErrForbidden) {
+		// Authorization by Control has already succeeded. Renewal and the second
+		// full grant check share the same transaction as secret version validation.
+		renewed, renewErr := repository.renewExpiredGrant(ctx, transaction, scope)
+		if renewErr != nil {
+			return handlers.UseRecord{}, renewErr
+		}
+		if renewed {
+			audit.Event = "secret.grant_renewed"
+			grant, err = repository.loadUseGrant(ctx, transaction, scope)
+		}
+	}
 	if err != nil {
 		return handlers.UseRecord{}, err
 	}
@@ -383,12 +428,12 @@ func (repository *SQLRepository) IssueUseGrant(
 		Columns(
 			"tenant_id", "grant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose", "authorization_revision", "active",
-			"revoked_at_ms", "issued_at_ms", "expires_at_ms", "created_at_ms", "updated_at_ms",
+			"revoked_at_ms", "issued_at_ms", "expires_at_ms", "created_at_ms", "updated_at_ms", "auto_renew", "renewal_failed",
 		).
 		Values(
 			grant.TenantID, grant.GrantID, grant.SecretID, grant.Revision, string(grant.Owner.Type), grant.Owner.TenantID, grant.Owner.UserID, grant.SecretVersion,
 			grant.ApplicationKey, grant.Audience, grant.RouteKey, grant.RouteRevision, grant.ConnectionKey, grant.ConnectionRevision, grant.Purpose, "", false,
-			int64(0), grant.IssuedAt.UTC().UnixMilli(), grant.ExpiresAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(),
+			int64(0), grant.IssuedAt.UTC().UnixMilli(), grant.ExpiresAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(), grant.IssuedAt.UTC().UnixMilli(), grant.AutoRenew, false,
 		).
 		Build()
 	if err != nil {
@@ -650,7 +695,7 @@ func scanManagedUseGrant(row scanner) (domain.ManagedUseGrant, error) {
 	err := row.Scan(
 		&grant.GrantID, &grant.TenantID, &grant.SecretID, &grant.Revision, &ownerType, &grant.Owner.TenantID, &grant.Owner.UserID, &grant.SecretVersion,
 		&grant.ApplicationKey, &grant.Audience, &grant.RouteKey, &grant.RouteRevision, &grant.ConnectionKey, &grant.ConnectionRevision,
-		&grant.Purpose, &grant.AuthorizationRevision, &grant.Active, &issuedAt, &expiresAt, &revokedAt,
+		&grant.Purpose, &grant.AuthorizationRevision, &grant.Active, &issuedAt, &expiresAt, &revokedAt, &grant.AutoRenew, &grant.RenewalFailed,
 	)
 	if err != nil {
 		return domain.ManagedUseGrant{}, err
@@ -976,4 +1021,50 @@ func (repository *SQLRepository) classify(err error) error {
 	default:
 		return err
 	}
+}
+
+// renewExpiredGrant never changes the owner, credential version, activation state or authorization revision.
+// Manual grants, revoked grants and mismatched callers cannot enter a new window.
+func (repository *SQLRepository) renewExpiredGrant(ctx context.Context, tx ormdriver.Transaction, scope domain.UseScope) (bool, error) {
+	now := scope.EvaluatedAt.UTC()
+	stmt, args, err := query.NewUpdateBuilder(repository.renderer, useGrantTable).
+		Set("renewal_failed", false).Set("issued_at_ms", now.UnixMilli()).Set("expires_at_ms", now.Add(domain.MaxUseGrantTTL).UnixMilli()).Set("updated_at_ms", now.UnixMilli()).
+		Where(query.And(
+			expiredManagedScope(scope),
+			query.Or(query.And(query.Equal("active", true), query.Equal("authorization_revision", scope.AuthorizationRevision)),
+				query.And(query.Equal("active", false), query.Equal("authorization_revision", ""), query.Equal("revision", int64(1)))),
+		)).Build()
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected == 1, err
+}
+
+func expiredManagedScope(scope domain.UseScope) query.Predicate {
+	now := scope.EvaluatedAt.UTC()
+	return query.And(query.Equal("tenant_id", scope.TenantID), query.Equal("owner_tenant_id", scope.TenantID), query.Equal("owner_type", string(domain.OwnerTenant)),
+		query.Equal("grant_id", scope.GrantID), query.Equal("secret_id", scope.SecretID),
+		query.Equal("route_key", scope.RouteKey), query.Equal("route_revision", scope.RouteRevision),
+		query.Equal("connection_key", scope.ConnectionKey), query.Equal("connection_revision", scope.ConnectionRevision),
+		query.Equal("application_key", scope.ApplicationKey), query.Equal("audience", scope.Audience), query.Equal("purpose", scope.Purpose),
+		query.Equal("auto_renew", true), query.Equal("revoked_at_ms", int64(0)), query.LessThanOrEqual("expires_at_ms", now.UnixMilli()),
+	)
+}
+
+// Record only a failure flag for an expired, non-revoked grant matching the authenticated service request.
+func (repository *SQLRepository) RecordRenewalFailure(ctx context.Context, scope domain.UseScope) error {
+	if scope.Validate() != nil {
+		return domain.ErrInvalid
+	}
+	stmt, args, err := query.NewUpdateBuilder(repository.renderer, useGrantTable).Set("renewal_failed", true).Where(expiredManagedScope(scope)).Build()
+	if err != nil {
+		return err
+	}
+	_, err = repository.database.ExecContext(ctx, stmt, args...)
+	return err
 }

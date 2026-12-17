@@ -170,7 +170,7 @@ func buildManagedUseGrantQuery(renderer query.Renderer, tenantID, secretID, gran
 		Columns(
 			"grant_id", "tenant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose",
-			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms",
+			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms", "auto_renew", "renewal_failed",
 		).
 		Where(query.And(
 			query.Equal("tenant_id", tenantID),
@@ -201,7 +201,7 @@ func buildListUseGrantsQuery(renderer query.Renderer, scope handlers.UseGrantLis
 		Columns(
 			"grant_id", "tenant_id", "secret_id", "revision", "owner_type", "owner_tenant_id", "owner_user_id", "secret_version",
 			"application_key", "audience", "route_key", "route_revision", "connection_key", "connection_revision", "purpose",
-			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms",
+			"authorization_revision", "active", "issued_at_ms", "expires_at_ms", "revoked_at_ms", "auto_renew", "renewal_failed",
 		).
 		Where(query.And(predicates...)).
 		OrderBy(query.Descending("issued_at_ms"), query.Ascending("grant_id")).

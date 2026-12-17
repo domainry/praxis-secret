@@ -161,14 +161,18 @@ func (handler *managementHandler) requireReauthorization(policy EndpointPolicy, 
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", domain.ManagementRejectReauthorizationUnavailable)
 			return
 		}
+		facts := identitysdk.ResourceFacts{
+			"tenant_id": identity.Principal.TenantID, "user_id": identity.Principal.UserID,
+			"authorization_revision": identity.Principal.AuthorizationRevision, "endpoint_policy": policy.ID,
+		}
+		if policy.OwnerType == domain.OwnerUser {
+			facts["owner_user_id"] = identity.Principal.UserID
+		}
 		decision, err := handler.authorization.Reauthorize(request.Context(), identitysdk.DecisionRequest{
 			Identity: identity, Access: identitysdk.AccessRequest{
 				ObjectKey: policy.ExactPermission.Resource, Action: policy.ExactPermission.Action,
 			},
-			Facts: identitysdk.ResourceFacts{
-				"tenant_id": identity.Principal.TenantID, "user_id": identity.Principal.UserID,
-				"authorization_revision": identity.Principal.AuthorizationRevision, "endpoint_policy": policy.ID,
-			},
+			Facts: facts,
 		})
 		if err != nil {
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", domain.ManagementRejectReauthorizationFailed)

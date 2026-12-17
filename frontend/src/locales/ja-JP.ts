@@ -1,6 +1,8 @@
 import type { MessageShape } from "./types";
 
 export const jaJP: MessageShape = {
+  renewalFailed: "認可の更新に失敗しました。接続バージョン、ワークスペースの権限、シークレットを確認してください。",
+  expiresSoon: "まもなく期限切れ", managedRenewal: "利用時に自動更新", awaitingRenewal: "次の認可済み利用を待機中",
   "kindBearer": "ベアラートークン",
   "kindGeneric": "汎用認証情報",
   filterReset: "絞り込みを解除",
@@ -22,7 +24,7 @@ export const jaJP: MessageShape = {
   grants: "利用許可", issueGrant: "許可を発行", noGrants: "この Secret の利用許可はありません。", grantLoadFailed: "利用許可を読み込めませんでした。",
   route: "ルート", connection: "接続", expires: "有効期限", issued: "発行日時", revokeGrant: "許可を失効",
   createTitle: "Secret を追加", createDescription: "値は一度だけ送信され、保存後は表示されません。",
-  rotateTitle: "Secret をローテーション", rotateDescription: "保存値を置換し、以前のバージョンに紐づく許可を無効にします。",
+  rotateTitle: "Secret をローテーション", rotateDescription: "関連する許可を確認してください。管理対象の許可は引き継げます。手動の許可は再発行してください。",
   grantTitle: "利用許可を発行", grantDescription: "1 つのモデルルートと接続リビジョンを期限付きで許可します。",
   revokeSecretTitle: "この Secret を失効しますか？", revokeSecretDescription: "Secret と有効な許可を直ちに無効にします。元に戻せません。",
   revokeGrantTitle: "この利用許可を失効しますか？", revokeGrantDescription: "対象ルートはこの Secret を利用できなくなります。",

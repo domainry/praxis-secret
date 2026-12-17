@@ -47,7 +47,7 @@ func TestManagementPoliciesSeparateUserAndTenantOwnership(t *testing.T) {
 		if strings.HasSuffix(policy.ID, ".create") {
 			foundSecret := false
 			for _, field := range policy.Body.Fields {
-				foundSecret = foundSecret || field.JSONPointer == "/secret_value" && field.Kind == protocol.ManagementContentSecret && field.Required
+				foundSecret = foundSecret || field.JSONPointer == "/secret_value" && field.Kind == protocol.ManagementContentSecret && field.Required == (policy.OwnerType == domain.OwnerUser)
 			}
 			if !foundSecret {
 				t.Fatalf("create policy does not declare secret_value as Secret: %#v", policy)
@@ -74,6 +74,9 @@ func TestManagementCreateDerivesOwnerFromPrincipalAndNeverReturnsSecret(t *testi
 		t.Fatalf("status=%d record=%#v body=%q", user.Code, application.capabilities.lastCreated, user.Body.String())
 	}
 	assertManagementResponseIsLowSensitivity(t, user, secret)
+	if application.authorization.facts["owner_user_id"] != "user-a" {
+		t.Fatal("missing authenticated owner")
+	}
 
 	tenant := performManagementCreate(application.handler, ManagementBasePath+"/tenant-secrets", "tenant-request", secret, func(*http.Request) {})
 	if tenant.Code != http.StatusCreated || application.capabilities.lastCreated.Metadata.Owner.Type != domain.OwnerTenant ||
@@ -82,6 +85,9 @@ func TestManagementCreateDerivesOwnerFromPrincipalAndNeverReturnsSecret(t *testi
 		t.Fatalf("status=%d record=%#v body=%q", tenant.Code, application.capabilities.lastCreated, tenant.Body.String())
 	}
 	assertManagementResponseIsLowSensitivity(t, tenant, secret)
+	if _, ok := application.authorization.facts["owner_user_id"]; ok {
+		t.Fatal("personal owner on tenant operation")
+	}
 	if application.authorization.calls != 2 || application.rateLimiter.calls != 2 {
 		t.Fatalf("authorization_calls=%d rate_calls=%d", application.authorization.calls, application.rateLimiter.calls)
 	}
@@ -682,6 +688,7 @@ func (stub *managementAuthenticatorStub) Authenticate(_ context.Context, token s
 }
 
 type managementAuthorizationStub struct {
+	facts  identitysdk.ResourceFacts
 	calls  int
 	mutate func(*identitysdk.AccessDecision)
 }
@@ -692,6 +699,7 @@ func (stub *managementAuthorizationStub) ResolveAccess(context.Context, identity
 
 func (stub *managementAuthorizationStub) Reauthorize(_ context.Context, request identitysdk.DecisionRequest) (identitysdk.AccessDecision, error) {
 	stub.calls++
+	stub.facts = request.Facts
 	decision := identitysdk.AccessDecision{
 		UserID: request.Identity.Principal.UserID, ObjectKey: request.Access.ObjectKey, Action: request.Access.Action,
 		Allowed: true, AuthorizationRevision: request.Identity.Principal.AuthorizationRevision,
@@ -903,4 +911,103 @@ func assertManagementSecurityEvent(
 		t.Fatalf("management security event=%#v", event)
 	}
 	return event
+}
+
+func TestConsoleQuickConnectionGrant(t *testing.T) {
+	for _, tc := range []struct{ kind, purpose, application string }{
+		{"bearer_token", domain.GitRepositoryPurpose, domain.GitBrokerApplication},
+		{"bearer_token", domain.GitDiscoveryPurpose, domain.ControlApplication},
+		{"provider_api_key", domain.NativeModelPurpose, domain.GatewayApplication},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			const path = "/api/secret-management/v1/tenant-secrets"
+			body, _ := json.Marshal(createRequest{Name: "connection-main", Kind: tc.kind, SecretValue: []byte("test-token")})
+			denied := newManagementTestApplication(t, domain.CapabilityManageOwn)
+			if r := performManagementMutation(denied.handler, path, "deny-create", string(body)); r.Code != http.StatusForbidden {
+				t.Fatalf("personal permission returned %d", r.Code)
+			}
+			app := newManagementTestApplication(t, domain.CapabilityManageTenant)
+			r := performManagementMutation(app.handler, path, "quick-create", string(body))
+			var created struct {
+				ID string `json:"secret_id"`
+			}
+			if r.Code != http.StatusCreated || json.Unmarshal(r.Body.Bytes(), &created) != nil || created.ID == "" {
+				t.Fatalf("create %d %s", r.Code, r.Body)
+			}
+			revision := "sha256:" + strings.Repeat("a", 64)
+			body, _ = json.Marshal(issueUseGrantRequest{
+				RouteKey: "connection-main", RouteRevision: revision, ConnectionKey: "connection-main",
+				ConnectionRevision: revision, Purpose: tc.purpose, ExpiresInSeconds: 86400, AutoRenew: true,
+			})
+			r = performManagementMutation(app.handler, path+"/"+created.ID+"/use-grants", "quick-grant", string(body))
+			var issued struct {
+				ID string `json:"grant_id"`
+			}
+			grant := app.capabilities.grant
+			if r.Code != http.StatusCreated || json.Unmarshal(r.Body.Bytes(), &issued) != nil || issued.ID == "" ||
+				!grant.AutoRenew || grant.ApplicationKey != tc.application || grant.Owner.Type != domain.OwnerTenant || grant.SecretID != created.ID {
+				t.Fatalf("grant %d %s", r.Code, r.Body)
+			}
+		})
+	}
+}
+
+type githubExchangeStub func(*http.Request) (*http.Response, error)
+
+func (f githubExchangeStub) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGitHubExchange(t *testing.T) {
+	app := newManagementTestApplication(t, domain.CapabilityManageTenant, domain.CapabilityManageOwn)
+	h := app.handler.(*managementHandler)
+	const path = ManagementBasePath + "/tenant-secrets"
+	verifier := strings.Repeat("X", 43)
+	calls := 0
+	h.github = GitHubApp{ClientID: "public-id", ClientSecret: "private-secret", transport: githubExchangeStub(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.String() != "https://github.com/login/oauth/access_token" || r.Method != "POST" || r.FormValue("code_verifier") != verifier || r.FormValue("redirect_uri") != managementTestOrigin+"/" || r.FormValue("client_secret") != "private-secret" {
+			t.Fatal("invalid github request")
+		}
+		body := `{"token_type":"bearer","scope":"repo","access_token":"sensitive-token"}`
+		if r.FormValue("code") == "consumed" {
+			body = `{"error":"bad_verification_code"}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	listed := performManagementList(app.handler, path+"?limit=1")
+	config := listed.Header().Get("Praxis-GitHub-Client-ID")
+	if strings.Contains(listed.Body.String(), "public-id") {
+		t.Fatal("unexpected metadata field")
+	}
+	if !strings.Contains(config, "public-id") || strings.Contains(config, "private-secret") {
+		t.Fatal(config)
+	}
+	for _, tc := range []struct {
+		path, code, pkce string
+		status           int
+	}{
+		{ManagementBasePath + "/user-secrets", "accepted", verifier, 400}, {path, "accepted", "short", 422}, {path, "consumed", verifier, 422}, {path, "accepted", verifier, 201},
+	} {
+		body, _ := json.Marshal(createRequest{Name: "github-example", Kind: "bearer_token", Code: tc.code, Verifier: tc.pkce})
+		res := performManagementMutation(app.handler, tc.path, "github-"+tc.code+tc.pkce, string(body))
+		if res.Code != tc.status {
+			t.Fatal(tc.status, res.Code, res.Body.String())
+		}
+		assertManagementResponseIsLowSensitivity(t, res, []byte("sensitive-token"))
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+}
+
+func TestRotationReviewedGrantTransport(t *testing.T) {
+	app := newManagementTestApplication(t, domain.CapabilityManageTenant)
+	created := performManagementCreate(app.handler, ManagementBasePath+"/tenant-secrets", "create-review", []byte("token"), func(*http.Request) {})
+	if created.Code != 201 {
+		t.Fatal(created.Code)
+	}
+	body, _ := json.Marshal(rotateRequest{SecretValue: []byte("second"), RenewManaged: []string{"grant-a", "grant-b"}})
+	rotated := performManagementVersionedMutation(app.handler, ManagementBasePath+"/tenant-secrets/"+app.capabilities.metadata.SecretID+"/rotate", "rotate-review", string(body), 1)
+	if rotated.Code != 200 {
+		t.Fatal(rotated.Code, rotated.Body)
+	}
 }

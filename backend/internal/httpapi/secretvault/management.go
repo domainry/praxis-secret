@@ -27,6 +27,7 @@ type ManagementRateLimiter interface {
 }
 
 type ManagementDependencies struct {
+	GitHub         GitHubApp
 	Authenticator  identitysdk.PrincipalAuthenticator
 	Authorization  identitysdk.Authorization
 	Operations     ManagementOperations
@@ -38,6 +39,7 @@ type ManagementDependencies struct {
 }
 
 type managementHandler struct {
+	github        GitHubApp
 	transport     http.Handler
 	security      *identityhttp.Middleware
 	authorization identitysdk.Authorization
@@ -73,6 +75,7 @@ func NewManagement(dependencies ManagementDependencies) (http.Handler, error) {
 		return nil, err
 	}
 	handler := &managementHandler{
+		github:        dependencies.GitHub,
 		authorization: dependencies.Authorization,
 		operations:    dependencies.Operations, clock: dependencies.Clock,
 		auditor: dependencies.Auditor, rateLimiter: dependencies.RateLimiter,
@@ -155,13 +158,16 @@ func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler,
 }
 
 type createRequest struct {
+	Code        string `json:"github_code,omitempty"`
+	Verifier    string `json:"github_verifier,omitempty"`
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
-	SecretValue []byte `json:"secret_value"`
+	SecretValue []byte `json:"secret_value,omitempty"`
 }
 
 type rotateRequest struct {
-	SecretValue []byte `json:"secret_value"`
+	RenewManaged []string `json:"renew_managed,omitempty"`
+	SecretValue  []byte   `json:"secret_value"`
 }
 
 type revokeRequest struct {
@@ -169,6 +175,7 @@ type revokeRequest struct {
 }
 
 type issueUseGrantRequest struct {
+	AutoRenew          bool   `json:"auto_renew,omitempty"`
 	RouteKey           string `json:"route_key"`
 	RouteRevision      string `json:"route_revision"`
 	ConnectionKey      string `json:"connection_key"`
@@ -195,6 +202,8 @@ type useGrantResponse struct {
 }
 
 type managedUseGrantResponse struct {
+	RenewalFailed      bool       `json:"renewal_failed,omitempty"`
+	AutoRenew          bool       `json:"auto_renew,omitempty"`
 	GrantID            string     `json:"grant_id"`
 	Revision           int64      `json:"revision"`
 	SecretID           string     `json:"secret_id"`
@@ -223,7 +232,21 @@ type useGrantRevocationResponse struct {
 	RevokedAt time.Time `json:"revoked_at"`
 }
 
+type grantExample struct {
+	Purpose    string `json:"purpose"`
+	Connection string `json:"connection"`
+	Route      string `json:"route"`
+}
+type impactDTO struct {
+	Count      int            `json:"count"`
+	Expiring   int            `json:"expiring"`
+	Failed     int            `json:"failed"`
+	Stale      int            `json:"stale"`
+	NextExpiry *time.Time     `json:"next_expiry,omitempty"`
+	Examples   []grantExample `json:"examples"`
+}
 type metadataResponse struct {
+	Impact        *impactDTO       `json:"impact,omitempty"`
 	SecretID      string           `json:"secret_id"`
 	OwnerType     domain.OwnerType `json:"owner_type"`
 	Name          string           `json:"name"`
@@ -265,8 +288,23 @@ func (handler *managementHandler) list(response http.ResponseWriter, request *ht
 	output := make([]metadataResponse, len(page.Items))
 	for index, item := range page.Items {
 		output[index] = metadataDTO(item)
+		if impact, ok := page.Review.BySecret[item.SecretID]; ok {
+			info := &impactDTO{Count: impact.Count, Expiring: impact.Expiring, Failed: impact.Failed, Stale: impact.Stale}
+			if !impact.NextExpiry.IsZero() {
+				info.NextExpiry = &impact.NextExpiry
+			}
+			for _, c := range impact.Examples {
+				info.Examples = append(info.Examples, grantExample{c.Purpose, c.ConnectionKey, c.RouteKey})
+			}
+			output[index].Impact = info
+		}
 	}
-	writeManagementJSON(response, http.StatusOK, metadataListResponse{Items: output, NextCursor: next})
+	response.Header().Set("Praxis-Grant-Warnings", strconv.Itoa(page.Review.Warnings))
+	result := metadataListResponse{Items: output, NextCursor: next}
+	if policy.OwnerType == domain.OwnerTenant && handler.github.ClientSecret != "" {
+		response.Header().Set("Praxis-GitHub-Client-ID", handler.github.ClientID)
+	}
+	writeManagementJSON(response, http.StatusOK, result)
 }
 
 func metadataPageRequest(request *http.Request, ownerType domain.OwnerType) (MetadataPageRequest, error) {
@@ -361,6 +399,24 @@ func (handler *managementHandler) create(response http.ResponseWriter, request *
 		handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
 		return
 	}
+	principal, err := handler.managementPrincipal(request, policy)
+	if err != nil {
+		erase(input.SecretValue)
+		handler.writeManagementError(response, request, err)
+		return
+	}
+	if input.Code != "" || input.Verifier != "" {
+		if policy.OwnerType != domain.OwnerTenant || input.Kind != "bearer_token" || input.SecretValue != nil {
+			erase(input.SecretValue)
+			handler.reject(response, request, http.StatusBadRequest, "invalid_request", domain.ManagementRejectRequestBody)
+			return
+		}
+		input.SecretValue, err = handler.github.exchange(request.Context(), request.Header.Get("Origin"), githubCode{input.Code, input.Verifier})
+		if err != nil {
+			handler.reject(response, request, http.StatusUnprocessableEntity, "github_authorization_failed", domain.ManagementRejectSecretValue)
+			return
+		}
+	}
 	defer erase(input.SecretValue)
 	value, err := domain.NewSecretValue(input.SecretValue)
 	if err != nil {
@@ -368,11 +424,6 @@ func (handler *managementHandler) create(response http.ResponseWriter, request *
 		return
 	}
 	defer value.Destroy()
-	principal, err := handler.managementPrincipal(request, policy)
-	if err != nil {
-		handler.writeManagementError(response, request, err)
-		return
-	}
 	owner := domain.Owner{Type: policy.OwnerType}
 	if policy.OwnerType == domain.OwnerUser {
 		owner.UserID = principal.SubjectID
@@ -409,7 +460,8 @@ func (handler *managementHandler) rotate(response http.ResponseWriter, request *
 	}
 	metadata, replayed, err := handler.operations.Rotate(
 		request.Context(), RotateCommand{
-			Principal: principal, SecretID: request.PathValue("secretID"), ExpectedVersion: expectedVersion,
+			RenewManaged: input.RenewManaged,
+			Principal:    principal, SecretID: request.PathValue("secretID"), ExpectedVersion: expectedVersion,
 			Value: value, IdempotencyKey: strings.TrimSpace(request.Header.Get("Idempotency-Key")),
 		},
 	)
@@ -461,6 +513,7 @@ func (handler *managementHandler) issueUseGrant(response http.ResponseWriter, re
 	}
 	grant, replayed, err := handler.operations.IssueUseGrant(
 		request.Context(), IssueUseGrantCommand{
+			AutoRenew: input.AutoRenew,
 			Principal: principal, SecretID: request.PathValue("secretID"), RouteKey: input.RouteKey, RouteRevision: input.RouteRevision,
 			ConnectionKey: input.ConnectionKey, ConnectionRevision: input.ConnectionRevision, Purpose: input.Purpose,
 			TTL:            time.Duration(input.ExpiresInSeconds) * time.Second,
@@ -603,7 +656,7 @@ func managedUseGrantDTO(grant domain.ManagedUseGrant, now time.Time) managedUseG
 		revokedAt = &value
 	}
 	return managedUseGrantResponse{
-		GrantID: grant.GrantID, Revision: grant.Revision, SecretID: grant.SecretID, SecretVersion: grant.SecretVersion,
+		RenewalFailed: grant.RenewalFailed && status == "expired", AutoRenew: grant.AutoRenew, GrantID: grant.GrantID, Revision: grant.Revision, SecretID: grant.SecretID, SecretVersion: grant.SecretVersion,
 		RouteKey: grant.RouteKey, RouteRevision: grant.RouteRevision,
 		ConnectionKey: grant.ConnectionKey, ConnectionRevision: grant.ConnectionRevision,
 		Purpose: grant.Purpose, Status: status, IssuedAt: grant.IssuedAt.UTC(), ExpiresAt: grant.ExpiresAt.UTC(), RevokedAt: revokedAt,

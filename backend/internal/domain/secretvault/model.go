@@ -55,19 +55,24 @@ func (value UseGrantTTL) IsValid() bool {
 }
 
 const (
-	MaxSecretValueBytes  = 48 << 10
-	MaxUseGrantTTL       = 24 * time.Hour
-	PrincipalClockSkew   = 30 * time.Second
-	GatewayApplication   = "praxis-llm-gateway"
-	GitBrokerApplication = "praxis-git-broker"
-	SecretAudience       = "praxis-secret"
-	NativeModelPurpose   = "native_model_provider"
-	GitRepositoryPurpose = "git_repository"
+	MaxSecretValueBytes   = 48 << 10
+	MaxUseGrantTTL        = 24 * time.Hour
+	PrincipalClockSkew    = 30 * time.Second
+	GatewayApplication    = "praxis-llm-gateway"
+	ControlApplication    = "praxis-control"
+	ModelDiscoveryPurpose = "model_discovery"
+	GitDiscoveryPurpose   = "git_discovery"
+	GitBrokerApplication  = "praxis-git-broker"
+	SecretAudience        = "praxis-secret"
+	NativeModelPurpose    = "native_model_provider"
+	GitRepositoryPurpose  = "git_repository"
 )
 
 func UseApplicationForPurpose(purpose string) (string, bool) {
 	switch purpose {
-	case NativeModelPurpose:
+	case GitDiscoveryPurpose:
+		return ControlApplication, true
+	case NativeModelPurpose, ModelDiscoveryPurpose:
 		return GatewayApplication, true
 	case GitRepositoryPurpose:
 		return GitBrokerApplication, true
@@ -375,6 +380,7 @@ type UseGrant struct {
 }
 
 type PendingUseGrant struct {
+	AutoRenew          bool
 	GrantID            string
 	Revision           int64
 	TenantID           string
@@ -552,6 +558,11 @@ type UseScope struct {
 }
 
 func (value UseScope) HasValidActors() bool {
+	if value.Purpose == GitDiscoveryPurpose || value.Purpose == ModelDiscoveryPurpose {
+		return Identifier(value.GrantID).IsValid() && Identifier(value.TenantID).IsValid() &&
+			Identifier(value.UserID).IsValid() && value.RuntimeID == "" && value.WorkspaceID == "" &&
+			value.RouteKey == value.ConnectionKey && value.RouteRevision == value.ConnectionRevision
+	}
 	return Identifier(value.GrantID).IsValid() &&
 		Identifier(value.TenantID).IsValid() &&
 		Identifier(value.UserID).IsValid() &&
@@ -659,6 +670,8 @@ func (value UseGrant) SameAuthorization(other UseGrant) bool {
 }
 
 type ManagedUseGrant struct {
+	RenewalFailed         bool
+	AutoRenew             bool
 	GrantID               string
 	Revision              int64
 	TenantID              string
@@ -887,7 +900,7 @@ func (value AuditEvent) AllowsPendingUseVersion(allow bool) bool {
 }
 
 func (value AuditEvent) IsGrantLifecycleEvent() bool {
-	return value.Event == "secret.use_authorized" || value.Event == "secret.grant_changed" || value.Event == "secret.grant_issued"
+	return value.Event == "secret.grant_renewed" || value.Event == "secret.use_authorized" || value.Event == "secret.grant_changed" || value.Event == "secret.grant_issued"
 }
 
 func (value AuditEvent) HasValidGrantBinding() bool {

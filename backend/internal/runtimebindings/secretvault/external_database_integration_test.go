@@ -64,7 +64,7 @@ func externalDatabaseTargets() []externalDatabaseTarget {
 	return targets
 }
 
-func newExternalDatabaseService(t *testing.T, target externalDatabaseTarget) (*sqliteApplication, *SQLRepository) {
+func newExternalDatabaseService(t *testing.T, target externalDatabaseTarget) (*vaultTestApplication, *SQLRepository) {
 	t.Helper()
 	if target.name == "tidb" {
 		wrongHost, wrongErr := databasehost.Open(t.Context(), databasehost.Config{Driver: "mysql", DSN: target.dsn})
@@ -129,7 +129,7 @@ func newExternalDatabaseService(t *testing.T, target externalDatabaseTarget) (*s
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sqliteApplication{
+	return &vaultTestApplication{
 		repository:    repository,
 		protector:     protector,
 		fingerprinter: fingerprinter,
@@ -138,7 +138,7 @@ func newExternalDatabaseService(t *testing.T, target externalDatabaseTarget) (*s
 	}, repository
 }
 
-func runExternalDatabaseSecretVaultContract(t *testing.T, service *sqliteApplication, repository *SQLRepository) {
+func runExternalDatabaseSecretVaultContract(t *testing.T, service *vaultTestApplication, repository *SQLRepository) {
 	t.Helper()
 	ownerA := testHuman("tenant-a", "user-a", domain.CapabilityManageOwn)
 	otherUserA := testHuman("tenant-a", "user-b", domain.CapabilityManageOwn)
@@ -255,7 +255,7 @@ func runExternalDatabaseSecretVaultContract(t *testing.T, service *sqliteApplica
 
 func createNamedUserSecret(
 	t *testing.T,
-	service *sqliteApplication,
+	service *vaultTestApplication,
 	principal domain.Principal,
 	name string,
 	idempotencyKey string,
@@ -276,7 +276,7 @@ func createNamedUserSecret(
 
 func createOwnedSecret(
 	t *testing.T,
-	service *sqliteApplication,
+	service *vaultTestApplication,
 	principal domain.Principal,
 	owner domain.Owner,
 	idempotencyKey string,
@@ -304,7 +304,7 @@ func newTestSecretValue(t *testing.T, plaintext string) domain.SecretValue {
 	return value
 }
 
-func assertListedSecretIDs(t *testing.T, service *sqliteApplication, principal domain.Principal, expected ...string) {
+func assertListedSecretIDs(t *testing.T, service *vaultTestApplication, principal domain.Principal, expected ...string) {
 	t.Helper()
 	items, err := service.List(t.Context(), principal)
 	if err != nil {
@@ -320,7 +320,7 @@ func assertListedSecretIDs(t *testing.T, service *sqliteApplication, principal d
 	}
 }
 
-func assertUseRejected(t *testing.T, service *sqliteApplication, command handlers.UseCommand) {
+func assertUseRejected(t *testing.T, service *vaultTestApplication, command handlers.UseCommand) {
 	t.Helper()
 	value, err := service.Use(t.Context(), command)
 	value.Destroy()
@@ -329,7 +329,7 @@ func assertUseRejected(t *testing.T, service *sqliteApplication, command handler
 	}
 }
 
-func assertUseValue(t *testing.T, service *sqliteApplication, grant domain.PendingUseGrant, expected string) {
+func assertUseValue(t *testing.T, service *vaultTestApplication, grant domain.PendingUseGrant, expected string) {
 	t.Helper()
 	value, err := service.Use(t.Context(), useCommand(testGateway(grant.TenantID), grant))
 	if err != nil {
@@ -341,7 +341,7 @@ func assertUseValue(t *testing.T, service *sqliteApplication, grant domain.Pendi
 	}
 }
 
-func assertConcurrentUse(t *testing.T, service *sqliteApplication, grant domain.PendingUseGrant, expected string) {
+func assertConcurrentUse(t *testing.T, service *vaultTestApplication, grant domain.PendingUseGrant, expected string) {
 	t.Helper()
 	start := make(chan struct{})
 	type result struct {
@@ -383,7 +383,7 @@ func useCommand(principal domain.Principal, grant domain.PendingUseGrant) handle
 	}
 }
 
-func assertKeysetPages(t *testing.T, service *sqliteApplication, principal domain.Principal, expected int) {
+func assertKeysetPages(t *testing.T, service *vaultTestApplication, principal domain.Principal, expected int) {
 	t.Helper()
 	seen := make(map[string]struct{}, expected)
 	request := handlers.MetadataPageRequest{Limit: 1}

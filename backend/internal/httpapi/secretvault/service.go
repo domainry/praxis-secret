@@ -106,7 +106,7 @@ func (handler *serviceHandler) use(response http.ResponseWriter, request *http.R
 	if strings.TrimSpace(verified.WorkloadKeyID) == "" || verified.Assurance != serviceidentity.WorkloadKeyAssurance ||
 		len(verified.Grants) != 1 || verified.Grants[0] != useValueGrant || principal.TenantID == "" ||
 		principal.SubjectID != "service:"+principal.ApplicationKey ||
-		(principal.ApplicationKey != domain.GatewayApplication && principal.ApplicationKey != domain.GitBrokerApplication) ||
+		(principal.ApplicationKey != domain.GatewayApplication && principal.ApplicationKey != domain.GitBrokerApplication && principal.ApplicationKey != domain.ControlApplication) ||
 		principal.Audience != domain.SecretAudience || principal.AuthorizationRevision == "" ||
 		!principal.ValidAt(now) || principal.ExpiresAt.After(now.Add(maximumServiceTokenTimeToLive)) {
 		handler.reject(response, request, http.StatusForbidden, "forbidden", domain.ServiceRejectPrincipalScope, &principal)

@@ -396,7 +396,7 @@ func TestLiveVaultTransitPostgresIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := &sqliteApplication{
+	app := &vaultTestApplication{
 		repository:    repository,
 		protector:     protector,
 		fingerprinter: fingerprinter,

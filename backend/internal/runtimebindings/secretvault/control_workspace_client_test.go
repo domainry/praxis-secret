@@ -195,3 +195,22 @@ type controlWorkspaceDialerStub struct{}
 func (controlWorkspaceDialerStub) DialContext(context.Context, string, string) (net.Conn, error) {
 	return nil, errors.New("dial reached")
 }
+
+func TestControlWorkspaceRepositoryResolution(t *testing.T) {
+	const response = `{"tenant_id":"tenant-a","user_id":"user-a","runtime_id":"runtime-a","workspace_id":"workspace-a","repository_binding_id":"route-a","binding_revision":"route-revision-a","access":"read","provider":"gitea","upstream_origin":"https://git.example.com","repository_path":"org/project","connection_id":"connection-a","connection_revision":"connection-revision-a","credential_secret_id":"secret-a","credential_grant_id":"grant-a"}`
+	for name, body := range map[string]string{"valid": response, "wrong grant": strings.Replace(response, "grant-a", "grant-b", 1), "unknown": strings.TrimSuffix(response, "}") + `,"unexpected":true}`} {
+		t.Run(name, func(t *testing.T) {
+			tokens := &controlWorkspaceTokenSourceStub{token: validControlWorkspaceToken()}
+			client := testControlWorkspaceClient(tokens, controlRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != controlRepositoryResolutionPath {
+					t.Fatal(r.URL.Path)
+				}
+				return controlWorkspaceHTTPResponse(http.StatusOK, body), nil
+			}))
+			client.repositoryTokens = tokens
+			if err := client.authorizeRepository(t.Context(), validRuntimeWorkspaceAuthorization()); (err == nil) != (name == "valid") {
+				t.Fatalf("authorization error = %v", err)
+			}
+		})
+	}
+}

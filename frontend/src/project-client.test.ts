@@ -21,6 +21,7 @@ test("grant response parser is secret-bound and rejects authorization material",
     connection_key: "connection-a", connection_revision: "connection-revision-a", purpose: "native_model_provider",
     status: "active", issued_at: "2026-12-09T01:00:00Z", expires_at: "2026-12-09T02:00:00Z",
   };
+  assert.equal(parseGrantPage({ items: [{...grant, auto_renew: true}] }, "secret-a").items[0]?.autoRenew, true);
   assert.equal(parseGrantPage({ items: [grant] }, "secret-a").items[0]?.grantId, "grant-a");
   assert.throws(() => parseGrantPage({ items: [{ ...grant, secret_id: "secret-b" }] }, "secret-a"), ApiFailure);
   assert.throws(() => parseGrantPage({ items: [{ ...grant, authorization_revision: "revision-a" }] }, "secret-a"), ApiFailure);

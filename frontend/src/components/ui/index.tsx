@@ -1,3 +1,4 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as SelectPrimitive from "@radix-ui/react-select";
@@ -242,90 +243,64 @@ export interface RowActionItem {
 
 export function RowActions({ actions, moreLabel, maxInline = 3 }: { actions: RowActionItem[]; moreLabel: string; maxInline?: number }) {
   const [open, setOpen] = useState(false);
-  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const inline = actions.slice(0, maxInline);
   const overflow = actions.slice(maxInline);
 
   useEffect(() => {
     if (!open) return;
-    function onPointerDown(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    function onScroll(event: Event) {
+      if (event.target instanceof Element && event.target.closest(".ps-row-actions-menu")) return;
+      setOpen(false);
     }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
-    }
-    function onScroll() { setOpen(false); }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onScroll, true);
-    };
+    return () => window.removeEventListener("scroll", onScroll, true);
   }, [open]);
 
-  function toggleMenu(event: React.MouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    if (open) { setOpen(false); return; }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect && (rect.width > 0 || rect.height > 0)) {
-      setMenuStyle({ position: "fixed", top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) });
-    } else {
-      setMenuStyle(undefined);
-    }
-    setOpen(true);
-  }
-
-  return <div
-    ref={rootRef}
-    className="ps-row-actions"
-    onClick={(event) => event.stopPropagation()}
-    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
-  >
-    {inline.map((action) => (
-      <button
-        key={action.key}
-        type="button"
-        disabled={action.disabled}
-        className={`ps-row-action-btn${action.variant && action.variant !== "default" ? ` ps-row-action-btn--${action.variant}` : ""}`}
-        onClick={(event) => { event.stopPropagation(); action.onClick(); }}
-      >
-        {action.label}
-      </button>
-    ))}
-    {overflow.length > 0 && (
-      <div className="ps-row-actions-more">
+  return (
+    <div
+      className="ps-row-actions"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") event.stopPropagation(); }}
+    >
+      {inline.map((action) => (
         <button
-          ref={triggerRef}
+          key={action.key}
           type="button"
-          className="ps-row-action-btn ps-row-action-btn--icon"
-          aria-label={moreLabel}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={toggleMenu}
+          disabled={action.disabled}
+          className={`ps-row-action-btn${action.variant && action.variant !== "default" ? ` ps-row-action-btn--${action.variant}` : ""}`}
+          onClick={(event) => { event.stopPropagation(); action.onClick(); }}
         >
-          <MoreHorizontal aria-hidden="true" size={15} />
+          {action.label}
         </button>
-        {open && (
-          <div className="ps-row-actions-menu" role="menu" style={menuStyle}>
-            {overflow.map((action) => (
-              <button
-                key={action.key}
-                type="button"
-                role="menuitem"
-                disabled={action.disabled}
-                className={`ps-row-actions-item${action.variant === "danger" ? " ps-row-actions-item--danger" : ""}`}
-                onClick={(event) => { event.stopPropagation(); setOpen(false); action.onClick(); }}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    )}
-  </div>;
+      ))}
+      {overflow.length > 0 && (
+        <DropdownMenu.Root modal={false} open={open} onOpenChange={setOpen}>
+          <DropdownMenu.Trigger asChild>
+            <button type="button" className="ps-row-action-btn ps-row-action-btn--icon" aria-label={moreLabel}>
+              <MoreHorizontal aria-hidden="true" size={15} />
+            </button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content className="ps-row-actions-menu" align="end" sideOffset={4} collisionPadding={8}>
+              {overflow.map((action) => (
+                <DropdownMenu.Item
+                  key={action.key}
+                  disabled={action.disabled}
+                  className={`ps-row-actions-item${action.variant === "danger" ? " ps-row-actions-item--danger" : ""}`}
+                  onSelect={() => action.onClick()}
+                >
+                  {action.label}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      )}
+    </div>
+  );
+}
+
+
+export function Checkbox({ className = "", ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, "type">) {
+  return <input {...props} type="checkbox" className={`praxis-check ${className}`.trim()} />;
 }
