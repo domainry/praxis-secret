@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
+	"github.com/domainry/praxis-secret/internal/observability"
 )
 
 type ListQuery struct {
@@ -674,6 +676,13 @@ func Use(
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
 	if capabilities.Authorize(ctx, scope) != nil {
+		observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-secret", "secret.use.denied", map[string]any{
+			"tenant_id": scope.TenantID,
+			"secret_id": scope.SecretID,
+			"grant_id":  scope.GrantID,
+			"purpose":   scope.Purpose,
+			"stage":     "authorize",
+		})
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
 	eventID, err := capabilities.NewID("event")
@@ -686,9 +695,22 @@ func Use(
 	audit.ConnectionRevision, audit.Purpose = scope.ConnectionRevision, scope.Purpose
 	useRecord, err := capabilities.LoadForUse(ctx, scope, audit)
 	if err != nil {
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-secret", "secret.use.load_failed", map[string]any{
+			"tenant_id":  scope.TenantID,
+			"secret_id":  scope.SecretID,
+			"grant_id":   scope.GrantID,
+			"stage":      "load_for_use",
+			"error_code": err.Error(),
+		})
 		return domain.SecretValue{}, err
 	}
 	if !useRecord.Record.IsUsableFor(scope, useRecord.Grant) {
+		observability.LogBizEvent(ctx, nil, slog.LevelWarn, "praxis-secret", "secret.use.denied", map[string]any{
+			"tenant_id": scope.TenantID,
+			"secret_id": scope.SecretID,
+			"grant_id":  scope.GrantID,
+			"stage":     "usability_check",
+		})
 		return domain.SecretValue{}, domain.ErrForbidden
 	}
 	binding := ProtectionBinding{
@@ -696,7 +718,18 @@ func Use(
 		SecretID: useRecord.Record.Metadata.SecretID,
 		Version:  useRecord.Record.Metadata.Version,
 	}
-	return capabilities.Open(ctx, binding, useRecord.Record.Envelope)
+	val, openErr := capabilities.Open(ctx, binding, useRecord.Record.Envelope)
+	if openErr != nil {
+		observability.LogBizEvent(ctx, nil, slog.LevelError, "praxis-secret", "secret.use.open_failed", map[string]any{
+			"tenant_id":  binding.TenantID,
+			"secret_id":  binding.SecretID,
+			"version":    binding.Version,
+			"stage":      "envelope_open",
+			"error_code": openErr.Error(),
+		})
+		return domain.SecretValue{}, openErr
+	}
+	return val, nil
 }
 
 type metadataCapabilities interface {
