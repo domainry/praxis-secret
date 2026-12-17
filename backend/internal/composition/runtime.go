@@ -20,6 +20,7 @@ import (
 	"github.com/domainry/praxis-secret/internal/composition/serviceprincipal"
 	domain "github.com/domainry/praxis-secret/internal/domain/secretvault"
 	"github.com/domainry/praxis-secret/internal/httpapi"
+	"github.com/domainry/praxis-secret/internal/observability"
 	"github.com/domainry/praxis-secret/internal/httpapi/browseridentity"
 	"github.com/domainry/praxis-secret/internal/httpapi/frontendmodule"
 	monitoringhttp "github.com/domainry/praxis-secret/internal/httpapi/secretmonitoring"
@@ -157,9 +158,13 @@ func Run(options Options) error {
 	if err != nil {
 		return err
 	}
+	var valueProbe func(context.Context) error
+	if dbStore, ok := valueStore.(*bindings.EncryptedDatabaseStore); ok {
+		valueProbe = dbStore.ProbeRead
+	}
 	monitoringProviders, err := monitoringruntime.NewProviderFactory(
 		monitoringRecorder,
-		monitoringruntime.Configuration{KMSConfigured: kmsConfigured},
+		monitoringruntime.Configuration{KMSConfigured: kmsConfigured, ValueProbe: valueProbe},
 	)
 	if err != nil {
 		return err
@@ -188,6 +193,9 @@ func Run(options Options) error {
 			identity.Authorization() == nil || servicePrincipalVerifier == nil || workspaceAuthorizer == nil {
 			return errors.New("secret application unavailable")
 		}
+		if valueProbe != nil {
+			return valueProbe(ctx)
+		}
 		return host.Database().PingContext(ctx)
 	})
 	root, err := httpapi.NewRouter(httpapi.RouterDependencies{
@@ -200,7 +208,7 @@ func Run(options Options) error {
 	}
 	server := &http.Server{
 		Addr:              net.JoinHostPort(options.BindHost, servicePort),
-		Handler:           root,
+		Handler:           observability.WrapHTTP("praxis-secret", root),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
