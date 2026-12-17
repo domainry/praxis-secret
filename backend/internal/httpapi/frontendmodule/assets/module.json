@@ -5,8 +5,8 @@
   "version": "0.2.13",
   "shell_contract_version": "praxis-console-shell-v1",
   "frontend_entry": "/praxis/modules/praxis-secret/0.2.13/praxis-secret-module.v0.2.13.js",
-  "content_digest_sha256": "d653c6490e29a6d21bf648a940ebf04af021099f4f2b079960ae8dc09735f12c",
-  "integrity": "sha256-1lPGSQ4pptIb9kipQOvwSvAhCZ9PKweZYK6NwJc18Sw=",
+  "content_digest_sha256": "88dab7c315a858663a666e5cbed112c4c84ac578557a47bc7d2bbde8f680d094",
+  "integrity": "sha256-iNq3wxWoWGY6Zm5cvtESxMhKxXhVeke8fSu96PaA0JQ=",
   "routes": [
     {
       "path": "/secrets/mine",

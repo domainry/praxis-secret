@@ -294,17 +294,31 @@ function Rotation({target,host,scope,t,cancel,complete}:{target:SecretMetadata;h
 }
 
 function GrantDialog({ target, host, scope, t, onOpenChange, onComplete }: { target?: SecretMetadata; host: PraxisSecretHost; scope: SecretScope; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
-  const [fields, setFields] = useState({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 86400 }); const mutation = useMutation();
-  useEffect(() => { if (!target) { setFields({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 86400 }); mutation.reset(); } }, [target]);
-  function update(name: string, value: string | number) { setFields((current) => ({ ...current, [name]: value })); }
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!target || ![fields.routeKey, fields.routeRevision, fields.connectionKey, fields.connectionRevision].every(validIdentifier)) { mutation.markInvalid(); return; } await mutation.run(() => issueUseGrant(host, scope, { secretId: target.secretId, ...fields }), onComplete); }
-  return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("grantTitle")} description={t.text("grantDescription")} closeLabel={t.text("close")}><form className="ps-form ps-form-grid" onSubmit={submit}><Field label={t.text("routeKey")}><praxis-choice config={{ label: t.text("routeKey"), value: fields.routeKey, custom: true, required: true, load: host.choices?.routes,
-      onPick: (routeKey, item) => setFields(current => ({ ...current, routeKey, routeRevision: item?.meta?.routeRevision ?? "",
-        connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><Field label={t.text("connectionKey")}><praxis-choice config={{ label: t.text("connectionKey"), value: fields.connectionKey, custom: true, required: true, load: host.choices?.connections,
-      onPick: (value, item) => setFields(current => ({ ...current, connectionKey: item?.meta?.connectionKey ?? value, connectionRevision: item?.meta?.connectionRevision ?? "" })) }} /></Field><details style={{gridColumn:"1 / -1"}} open={Boolean((fields.routeKey && !fields.routeRevision) || (fields.connectionKey && !fields.connectionRevision))}>
+  const [fields, setFields] = useState({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 86400 });
+  const [fieldErrors, setFieldErrors] = useState<{ routeKey?: string; connectionKey?: string; routeRevision?: string; connectionRevision?: string }>({});
+  const mutation = useMutation();
+  useEffect(() => { if (!target) { setFields({ routeKey: "", routeRevision: "", connectionKey: "", connectionRevision: "", expiresInSeconds: 86400 }); setFieldErrors({}); mutation.reset(); } }, [target]);
+  function update(name: string, value: string | number) { setFieldErrors((cur) => ({ ...cur, [name]: undefined })); setFields((current) => ({ ...current, [name]: value })); }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const zh = t.locale === "zh-CN";
+    const next: { routeKey?: string; connectionKey?: string; routeRevision?: string; connectionRevision?: string } = {};
+    if (!validIdentifier(fields.routeKey)) next.routeKey = zh ? "请选择或输入有效的模型调用名称。" : "Select or enter a valid route key.";
+    if (!validIdentifier(fields.connectionKey)) next.connectionKey = zh ? "请选择或输入有效的供应商连接。" : "Select or enter a valid connection key.";
+    if (!validIdentifier(fields.routeRevision)) next.routeRevision = zh ? "请填写有效的路由版本。" : "Enter a valid route revision.";
+    if (!validIdentifier(fields.connectionRevision)) next.connectionRevision = zh ? "请填写有效的连接版本。" : "Enter a valid connection revision.";
+    setFieldErrors(next);
+    if (!target || Object.keys(next).length > 0) { mutation.markInvalid(); return; }
+    await mutation.run(() => issueUseGrant(host, scope, { secretId: target.secretId, ...fields }), onComplete);
+  }
+  const showAdvanced = Boolean((fields.routeKey && !fields.routeRevision) || (fields.connectionKey && !fields.connectionRevision) || fieldErrors.routeRevision || fieldErrors.connectionRevision);
+  return <Dialog open={Boolean(target)} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}>{target ? <DialogContent title={t.text("grantTitle")} description={t.text("grantDescription")} closeLabel={t.text("close")}><form className="ps-form ps-form-grid" noValidate onSubmit={submit}><Field label={t.text("routeKey")} error={fieldErrors.routeKey}><praxis-choice aria-invalid={fieldErrors.routeKey ? "true" : undefined} config={{ label: t.text("routeKey"), value: fields.routeKey, custom: true, required: true, load: host.choices?.routes,
+      onPick: (routeKey, item) => { setFieldErrors((cur) => ({ ...cur, routeKey: undefined, routeRevision: undefined })); setFields(current => ({ ...current, routeKey, routeRevision: item?.meta?.routeRevision ?? "",
+        connectionKey: item?.meta?.connectionKey ?? "", connectionRevision: item?.meta?.connectionRevision ?? "" })); } }} /></Field><Field label={t.text("connectionKey")} error={fieldErrors.connectionKey}><praxis-choice aria-invalid={fieldErrors.connectionKey ? "true" : undefined} config={{ label: t.text("connectionKey"), value: fields.connectionKey, custom: true, required: true, load: host.choices?.connections,
+      onPick: (value, item) => { setFieldErrors((cur) => ({ ...cur, connectionKey: undefined, connectionRevision: undefined })); setFields(current => ({ ...current, connectionKey: item?.meta?.connectionKey ?? value, connectionRevision: item?.meta?.connectionRevision ?? "" })); } }} /></Field><details style={{gridColumn:"1 / -1"}} open={showAdvanced}>
         <summary style={{cursor:"pointer"}}>{t.locale==="zh-CN"?"高级设置":t.locale==="ja-JP"?"詳細設定":"Advanced settings"}</summary>
-        <Field label={t.text("routeRevision")}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
-        <Field label={t.text("connectionRevision")}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field>
+        <Field label={t.text("routeRevision")} error={fieldErrors.routeRevision}><Input value={fields.routeRevision} onChange={(event) => update("routeRevision", event.target.value)} required /></Field>
+        <Field label={t.text("connectionRevision")} error={fieldErrors.connectionRevision}><Input value={fields.connectionRevision} onChange={(event) => update("connectionRevision", event.target.value)} required /></Field>
       </details><Field label={t.text("ttl")}><Select value={fields.expiresInSeconds} onChange={(event) => update("expiresInSeconds", Number(event.target.value))}><SelectOption value={3600}>{t.text("oneHour")}</SelectOption><SelectOption value={21600}>{t.text("sixHours")}</SelectOption><SelectOption value={86400}>{t.text("oneDay")}</SelectOption></Select></Field><MutationError mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} submit={t.text("confirmGrant")} onCancel={() => onOpenChange(false)} /></form></DialogContent> : null}</Dialog>;
 }
 
@@ -320,7 +334,7 @@ function ReasonDialog<T>({ open, title, description, clientAction, t, onOpenChan
   const [reason, setReason] = useState(""); const mutation = useMutation();
   useEffect(() => { if (!open) { setReason(""); mutation.reset(); } }, [open]);
   async function submit(event: React.FormEvent) { event.preventDefault(); if (!validName(reason)) { mutation.markInvalid(); return; } await mutation.run(() => clientAction(reason), onComplete); }
-  return <AlertDialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><AlertDialogContent title={title} description={description}><form className="ps-form" onSubmit={submit}><Field label={t.text("reason")}><Input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t.text("reasonPlaceholder")} maxLength={256} required autoFocus /></Field><MutationError mutation={mutation} t={t} /><div className="ps-form-actions"><AlertDialogCancel asChild><Button type="button" disabled={mutation.loading}>{t.text("cancel")}</Button></AlertDialogCancel><Button variant="danger" disabled={mutation.loading}>{mutation.loading ? t.text("working") : t.text("confirmRevoke")}</Button></div></form></AlertDialogContent></AlertDialog>;
+  return <AlertDialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><AlertDialogContent title={title} description={description}><form className="ps-form" noValidate onSubmit={submit}><Field label={t.text("reason")} error={mutation.invalidInput ? t.text("invalidSecretName") : undefined}><Input value={reason} onChange={(event) => setReason(event.target.value)} placeholder={t.text("reasonPlaceholder")} maxLength={256} required autoFocus /></Field><MutationError mutation={mutation} t={t} /><div className="ps-form-actions"><AlertDialogCancel asChild><Button type="button" disabled={mutation.loading}>{t.text("cancel")}</Button></AlertDialogCancel><Button variant="danger" disabled={mutation.loading}>{mutation.loading ? t.text("working") : t.text("confirmRevoke")}</Button></div></form></AlertDialogContent></AlertDialog>;
 }
 
 function useMutation() {
