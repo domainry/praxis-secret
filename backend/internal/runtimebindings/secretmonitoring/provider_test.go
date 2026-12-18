@@ -1,7 +1,9 @@
 package secretmonitoring
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -80,5 +82,34 @@ func TestInstallationProviderAggregatesBucketsWithoutIdentifiers(t *testing.T) {
 		if strings.Contains(strings.ToLower(string(content)), forbidden) {
 			t.Fatalf("installation observation leaked %q: %s", forbidden, content)
 		}
+	}
+}
+
+func TestIdleValueProbeNeverMasksOperations(t *testing.T) {
+	rec := NewRecorder()
+	calls := 0
+	p, err := NewInstallationProvider(rec, Configuration{ValueProbe: func(context.Context) error {
+		calls++
+		if calls == 1 {
+			return nil
+		}
+		return errors.New("offline")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	p.now = func() time.Time { return now }
+	for i, want := range []string{"available", "unavailable", "unavailable"} {
+		if i == 2 {
+			rec.RecordValueStore("tenant-a", false, now)
+		}
+		obs, err := p.Observe(t.Context())
+		if err != nil || string(obs.Dependencies[1].State) != want {
+			t.Fatalf("step %d: %v %+v", i, err, obs.Dependencies)
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
 	}
 }

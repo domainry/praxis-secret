@@ -27,6 +27,7 @@ var descriptor = contract.SealOwnerDescriptor(contract.OwnerDescriptor{
 
 type Configuration struct {
 	KMSConfigured bool
+	ValueProbe    func(context.Context) error
 }
 
 type ProviderFactory struct {
@@ -58,6 +59,7 @@ func (factory *ProviderFactory) InstallationProvider() (modulehost.Provider, err
 type Provider struct {
 	readSnapshot  func(time.Time) Snapshot
 	kmsConfigured bool
+	valueProbe    func(context.Context) error
 	now           func() time.Time
 }
 
@@ -83,7 +85,7 @@ func newProvider(readSnapshot func(time.Time) Snapshot, configuration Configurat
 		return nil, errors.New("Secret monitoring provider configuration is invalid")
 	}
 	return &Provider{
-		readSnapshot: readSnapshot, kmsConfigured: configuration.KMSConfigured,
+		readSnapshot: readSnapshot, kmsConfigured: configuration.KMSConfigured, valueProbe: configuration.ValueProbe,
 		now: func() time.Time { return time.Now().UTC() },
 	}, nil
 }
@@ -92,7 +94,7 @@ func (*Provider) Descriptor() contract.OwnerDescriptor {
 	return descriptor
 }
 
-func (provider *Provider) Observe(context.Context) (contract.OwnerObservation, error) {
+func (provider *Provider) Observe(ctx context.Context) (contract.OwnerObservation, error) {
 	if provider == nil || provider.readSnapshot == nil || provider.now == nil {
 		return contract.OwnerObservation{}, errors.New("Secret monitoring provider is unavailable")
 	}
@@ -116,7 +118,7 @@ func (provider *Provider) Observe(context.Context) (contract.OwnerObservation, e
 		},
 		Dependencies: []contract.DependencyObservation{
 			kms,
-			observedDependency("secret.value_store", "value_store", facts.ValueStore, now),
+			provider.valueDependency(ctx, facts.ValueStore, now),
 		},
 		SLOInputs: []contract.SLOInput{
 			slo("secret.decryption", facts.Decryption, now),
@@ -192,4 +194,21 @@ func ownerStatus(observation contract.OwnerObservation) contract.OwnerStatus {
 		}
 	}
 	return status
+}
+
+// Preserve passive failures. Only probe when the entire window has no operations.
+func (provider *Provider) valueDependency(ctx context.Context, facts OutcomeFacts, now time.Time) contract.DependencyObservation {
+	value := observedDependency("secret.value_store", "value_store", facts, now)
+	if facts.Total != 0 || provider.valueProbe == nil {
+		return value
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	err := provider.valueProbe(ctx)
+	value.Meta = contract.AvailableMeta(now, "secret_value_read_probe", "availability", 0)
+	value.State = contract.DependencyAvailable
+	if err != nil {
+		value.State = contract.DependencyUnavailable
+	}
+	return value
 }

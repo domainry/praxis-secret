@@ -309,3 +309,23 @@ func (store *EncryptedDatabaseStore) classify(err error) error {
 		return err
 	}
 }
+
+// ProbeRead verifies SELECT access to the envelope columns without transferring
+// any stored values. This is not an encryption or decryption operation.
+func (store *EncryptedDatabaseStore) ProbeRead(ctx context.Context) error {
+	statement, args, err := query.NewSelectBuilder(store.renderer, encryptedValueTable).
+		Columns("ciphertext", "nonce", "encrypted_data_key", "key_version").
+		Where(query.And(query.Equal("secret_version", int64(0)), query.Equal("secret_version", int64(1)))).Build()
+	if err != nil {
+		return err
+	}
+	rows, err := store.database.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		return errors.New("unexpected probe result")
+	}
+	return rows.Err()
+}
